@@ -195,7 +195,9 @@ RSpec.describe ServiceMeshNats::Runtime, "stop", :nats do
     expect(runtime.stop(5)).to be(true)
     threads.each(&:join)
 
-    expect(3.times.map { replies.pop }.sort).to eq(%w[0 1 2])
+    answers = 3.times.map { replies.pop }
+    expect(answers).to all(be_a(String))
+    expect(answers.sort).to eq(%w[0 1 2])
   end
 
   it "returns without waiting when the client was closed directly" do
