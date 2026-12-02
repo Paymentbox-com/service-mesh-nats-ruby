@@ -188,14 +188,13 @@ A field with no value is left out.
 | Error | `ack failed` | Acking a JetStream message after its handler returned fails. | `subject`, `stream`, `error` |
 | Error | `nak failed` | Nacking a JetStream message after its handler failed fails. | `subject`, `stream`, `error` |
 | Error | `pull loop stopped` | A JetStream subscriber's pull loop ends on an unexpected error, so the subscriber receives nothing until the next `start`. | `subject`, `stream`, `error` |
-| Warn | `consume error` | Neither a message nor a heartbeat arrives on a JetStream subscriber's open pull for twice `pull_heartbeat`, and the subscriber pulls again. | `subject`, `stream`, `error` |
+| Warn | `consume error` | Neither a message nor a heartbeat arrives on a JetStream subscriber's open pull for twice `pull_heartbeat`, or the server ends a pull with a status other than an expired pull, a deleted consumer, or no responders, as described under [Pulling](jetstream.md#pulling). The `error` of a status is its code and description, such as `409 Exceeded MaxRequestBatch of 1`. | `subject`, `stream`, `error` |
 | Warn | `handler started after its ack deadline` | A JetStream handler starts after its delivery's ack deadline, as described under [Handler Results](jetstream.md#handler-results). Logged at most once a minute for each subscriber. | `subject`, `stream`, `consumer`, `stream_sequence`, `delivery_attempt`, `message_id` when present, `late_by`, `skipped` |
 | Warn | `message has no JetStream metadata` | A JetStream delivery's metadata cannot be read, so the handler gets the message without the delivery metadata keys. | `subject`, `error` |
 | Warn | `nacked a message at the end of the drain` | `stop`'s drain ends while a JetStream message is not settled. | `subject`, `stream`, `consumer`, `stream_sequence`, `message_id` when present, `handler_running`, and `error` when the nak fails |
 | Warn | `replacing the ordered consumer` | An ordered consumer is replaced, as described under [Ordered Consumers](jetstream.md#ordered-consumers). | `subject`, `stream`, `consumer`, `reason` |
 | Warn | `deleting the ordered consumer failed` | Deleting an ordered consumer that is being replaced fails. The server ends it after its inactive threshold. | `subject`, `stream`, `consumer`, `error` |
 | Warn | `creating the ordered consumer failed` | Creating an ordered consumer's replacement fails. It is tried again after a second. | `subject`, `stream`, `error` |
-| Warn | `pull got an unexpected status` | The server answers a pull with a status the runtime does not expect. The subscriber pulls again. | `subject`, `stream`, `status`, `description` |
 | Warn | `flush during stop failed` | The flush after a finished drain fails. | `error` |
 
 The client logs `connection error` at Warn, with the field `error`, for each

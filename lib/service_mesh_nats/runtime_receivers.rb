@@ -55,12 +55,13 @@ module ServiceMeshNats
     end
 
     # Undoes a start that failed after +nats_subscriptions+ and +pull_loops+
-    # opened.
+    # opened. The pool is killed first, so a pull loop's thread waiting in
+    # dispatch for a permit gives up before stop waits for it to end.
     def abort_start(nats_subscriptions, pull_loops)
-      pull_loops.each_value(&:stop)
-      nats_subscriptions.each { |nats_subscription| nats_subscription.unsubscribe rescue nil } # rubocop:disable Style/RescueModifier
       @pool.kill
       self.accepting = false
+      pull_loops.each_value(&:stop)
+      nats_subscriptions.each { |nats_subscription| nats_subscription.unsubscribe rescue nil } # rubocop:disable Style/RescueModifier
     end
   end
 end

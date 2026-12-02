@@ -169,10 +169,11 @@ ordering guarantee.
 
 ## Pulling
 
-Each subscriber keeps up to `concurrency` messages owed by the server or
-waiting for a handler. Its first pull asks for `concurrency` messages. When
-fewer than half of `concurrency`, rounded up, are owed or waiting, or a pull
-ends, it pulls for the difference.
+Each subscriber counts the messages it has asked for and not yet handed to a
+handler, up to `concurrency`. The count is room in its open pulls, and the
+stream may have fewer messages than that. Its first pull asks for
+`concurrency` messages. When the count drops below half of `concurrency`,
+rounded up, it pulls for the difference.
 
 Every handler in the runtime, for endpoints and subscribers alike, shares the
 `concurrency` limit. A message that arrives while every handler is busy waits
@@ -188,6 +189,22 @@ When neither a message nor a heartbeat arrives for twice `pull_heartbeat`,
 the subscriber logs a warning and pulls again. After a reconnect it pulls
 again without a warning. While the connection is down it neither pulls nor
 checks heartbeats.
+
+The server ends a pull with a status. The subscriber handles each status as
+nats.go does:
+
+| Status | What the subscriber does |
+|---|---|
+| `408` | The pull expired. The messages the server reports it did not send come off the count, and nothing is logged. |
+| `409 Consumer Deleted` and `503` | Described under [A Missing Consumer](#a-missing-consumer), and for an ordered consumer under [Ordered Consumers](#ordered-consumers). |
+| `409 Leadership Change` | Logs `consume error`, clears the count, and pulls again. |
+| `400` | Logs `consume error` and stops pulling until `stop`. |
+| Any other | Logs `consume error` and pulls again after two missed heartbeats. |
+
+A consumer created outside the runtime can refuse pulls, for example with
+`409 Exceeded MaxRequestBatch` when its `max_batch` is under `concurrency`.
+The subscriber then logs `consume error` and pulls again every two
+heartbeats, and receives nothing.
 
 ## Ack Policies
 

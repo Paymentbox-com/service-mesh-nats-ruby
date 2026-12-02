@@ -287,7 +287,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
     it "logs a late start at most once a minute for each subscriber, counting the ones it skipped" do
       stub_const("ServiceMeshNats::PullLoop::LATE_START_LOG_INTERVAL", 0.2)
       pull_loop = ServiceMeshNats.const_get(:PullLoop).new(connection: nil, subject: "consume.late", settings: nil,
-        consumer: nil, concurrency: 1, permits: nil, logger: nil)
+        consumer: nil, concurrency: 1, logger: nil)
 
       counts = [pull_loop.send(:late_start_logged), pull_loop.send(:late_start_logged), pull_loop.send(:late_start_logged)]
       sleep 0.25
@@ -374,6 +374,92 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
       expect(replies.pop(timeout: 0.5)).to be_nil
       gate << true
       expect(replies.pop(timeout: 3)).to eq("ping")
+    end
+  end
+
+  describe "pull statuses" do
+    let(:fast_heartbeat) { {"pull_expiry" => "2", "pull_heartbeat" => "0.5"} }
+
+    # Each pull to +stream+'s consumers from now on, with the inbox it was
+    # sent with.
+    def pulls(stream)
+      requests = Queue.new
+      admin.connection.subscribe("$JS.API.CONSUMER.MSG.NEXT.#{stream}.>") do |msg|
+        requests << [JSON.parse(msg.data), msg.reply]
+      end
+      admin.connection.flush
+      requests
+    end
+
+    # Sends +inbox+ a status reply to its pull, as the server does.
+    def send_status(inbox, status, description, header = {})
+      msg = NATS::Msg.new(subject: inbox, header: {"Status" => status, "Description" => description}.merge(header))
+      admin.connection.publish_msg(msg)
+      admin.connection.flush
+    end
+
+    def consume_errors
+      log.string.lines.grep(/consume error/)
+    end
+
+    it "logs a refused pull and pulls again only after missed heartbeats" do
+      target = stream_target("MAXBATCH")
+      jetstream.add_consumer("MAXBATCH", durable_name: "audit", filter_subject: "consume.maxbatch", max_batch: 1)
+      requests = pulls("MAXBATCH")
+      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: fast_heartbeat.merge("create_consumer" => "false"))],
+        runtime_config: config.merge("concurrency" => "4"))
+
+      first, = requests.pop(timeout: 3)
+      expect(first["batch"]).to eq(4)
+      expect(requests.pop(timeout: 0.7)).to be_nil
+      expect(requests.pop(timeout: 1)).not_to be_nil
+
+      expect(consume_errors.first).to include("service_mesh_nats: consume error subject=consume.maxbatch stream=MAXBATCH " \
+        "error=409 Exceeded MaxRequestBatch of 1")
+    end
+
+    it "pulls again at once, without a log line, after a pull expires owing every message" do
+      target = stream_target("EXPIRED")
+      requests = pulls("EXPIRED")
+      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: {"pull_expiry" => "20", "pull_heartbeat" => "5"})],
+        runtime_config: config.merge("concurrency" => "4"))
+      _request, inbox = requests.pop(timeout: 3)
+
+      send_status(inbox, "408", "Request Timeout", "Nats-Pending-Messages" => "4")
+
+      again, = requests.pop(timeout: 1)
+      expect(again["batch"]).to eq(4)
+      expect(consume_errors).to eq([])
+    end
+
+    it "logs a leadership change and pulls again at once" do
+      target = stream_target("LEADER")
+      requests = pulls("LEADER")
+      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: {"pull_expiry" => "20", "pull_heartbeat" => "5"})],
+        runtime_config: config.merge("concurrency" => "4"))
+      _request, inbox = requests.pop(timeout: 3)
+
+      send_status(inbox, "409", "Leadership Change")
+
+      again, = requests.pop(timeout: 1)
+      expect(again["batch"]).to eq(4)
+      expect(consume_errors.first).to include("stream=LEADER error=409 Leadership Change")
+    end
+
+    it "logs a bad request once and stops pulling until the runtime stops" do
+      target = stream_target("BADREQUEST")
+      requests = pulls("BADREQUEST")
+      runtime = start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: fast_heartbeat)])
+      _request, inbox = requests.pop(timeout: 3)
+
+      send_status(inbox, "400", "Bad Request")
+
+      expect(requests.pop(timeout: 1.5)).to be_nil
+      expect(consume_errors.length).to eq(1)
+      expect(consume_errors.first).to include("stream=BADREQUEST error=400 Bad Request")
+      stopping = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      expect(runtime.stop(2)).to be(true)
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - stopping).to be < 1
     end
   end
 

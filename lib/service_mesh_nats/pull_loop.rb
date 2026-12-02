@@ -5,16 +5,26 @@ require "nats/io/client"
 
 module ServiceMeshNats
   # Pulls one JetStream subscriber's messages from its consumer and hands them
-  # to the runtime, one handler permit at a time.
+  # to the runtime one at a time. The runtime holds the loop's thread until
+  # each message gets a handler permit.
   #
-  # The loop keeps up to +concurrency+ messages owed by the server or waiting
-  # for a permit. It sends a pull for the difference when that count drops
-  # below half of +concurrency+, rounded up, or when a pull ends. Each pull
-  # carries the subscriber's expiry and heartbeat. When neither a message nor
-  # a heartbeat arrives for twice the heartbeat, the loop logs a warning and
-  # pulls again, as nats.go does. After a reconnect it pulls again without a
-  # warning. While the connection is down, it neither pulls nor checks
-  # heartbeats.
+  # The loop counts the messages it has asked for and not yet handed to the
+  # runtime, up to +concurrency+. The count is room in its open pulls, and
+  # the stream may have fewer messages than that. The loop sends a pull for
+  # the difference when the count drops below half of +concurrency+,
+  # rounded up. Each pull carries the subscriber's expiry and heartbeat.
+  # When neither a message nor a heartbeat arrives for twice the heartbeat,
+  # the loop logs a warning and pulls again, as nats.go does. After a
+  # reconnect it pulls again without a warning. While the connection is
+  # down, it neither pulls nor checks heartbeats.
+  #
+  # Statuses are handled as nats.go handles them. A pull that expires ends
+  # without a log line, and the messages the server reports it did not send
+  # come off the count. A leadership change logs a warning, clears the
+  # count, and pulls again. A bad request logs a warning and stops the loop
+  # pulling, until the runtime drains or stops it. Any other status logs a
+  # warning and leaves the count as it is, so the loop pulls again once
+  # heartbeats are missed.
   #
   # The loop does not create a missing consumer again. When the server
   # reports the consumer deleted, the loop logs an error and stops pulling,
@@ -34,9 +44,8 @@ module ServiceMeshNats
   # concurrently and may finish out of order.
   #
   # Runtime#stop drains the loop. It stops pulling and keeps handing over the
-  # messages already received, each once it gets a permit. When the drain
-  # ends first, the loop gives up waiting and gives each message it has not
-  # handed over to the runtime to nak.
+  # messages already received. When the drain ends first, the runtime stops
+  # accepting, so it naks each message the loop still hands over.
   class PullLoop
     API_PREFIX = "$JS.API"
     NANOSECONDS = 1_000_000_000
@@ -48,7 +57,6 @@ module ServiceMeshNats
     RETRY_DELAY = 1.0
     MISSING_LOG_INTERVAL = 5.0
     LATE_START_LOG_INTERVAL = 60.0
-    PERMIT_POLL = 0.1
     DRAIN_QUIET = 0.1
 
     # The consumer the loop pulls from, which replacing an ordered consumer
@@ -56,24 +64,23 @@ module ServiceMeshNats
     attr_reader :consumer
 
     # +consumer+ is the Consumer that start opened, and +settings+
-    # the subscriber's JetStreamSettings. +permits+ is the runtime's
-    # semaphore. +deliver+ is called with each message and the time it landed
-    # on the inbox, after the loop took a permit for it, and the runtime
-    # returns the permit when the handler finishes.
-    def initialize(connection:, subject:, settings:, consumer:, concurrency:, permits:, logger:, &deliver)
+    # the subscriber's JetStreamSettings. +deliver+ is called with each
+    # message and the time it landed on the inbox, and returns once the
+    # runtime has dispatched the message or naked it.
+    def initialize(connection:, subject:, settings:, consumer:, concurrency:, logger:, &deliver)
       @connection = connection
       @subject = subject
       @settings = settings
       @consumer = consumer
       @concurrency = concurrency
       @threshold = (concurrency + 1) / 2
-      @permits = permits
       @logger = logger
       @deliver = deliver
 
       @queue = Queue.new
       @count = 0
-      @request_ended = true
+      # True after the server refused a pull as a bad request.
+      @consume_stopped = false
       # nil, :stopped after the server reported the consumer deleted, or
       # :pulling after a pull got no responders.
       @missing = nil
@@ -84,7 +91,6 @@ module ServiceMeshNats
       @last_late_log = nil
       @late_skipped = 0
       @draining = false
-      @abandon_nak = nil
       @unsubscribed = false
       @stopping = false
       @stopped = Queue.new
@@ -135,14 +141,12 @@ module ServiceMeshNats
       !@thread&.alive?
     end
 
-    # Ends a drain that has not finished. Each message the loop received and
-    # did not hand over, including one waiting for a permit, is passed to
-    # +nak+ instead. Returns once the loop has ended.
-    def abandon(&nak)
-      @abandon_nak = nak
-      @queue << :abandon
+    # Waits for a drain the runtime gave up on to hand over the messages the
+    # loop still holds. The runtime has stopped accepting, so it naks them.
+    # Returns once the loop has ended and nothing is left queued.
+    def abandon
       @thread&.join
-      abandon_queued
+      hand_over_queued
     end
 
     # Stops pulling and handing out messages, and unsubscribes the inbox.
@@ -188,15 +192,19 @@ module ServiceMeshNats
           wait(MISSING_LOG_INTERVAL)
           next
         end
+        if @consume_stopped
+          wait(nil)
+          next
+        end
 
-        pull if (@count < @threshold || @request_ended) && @connection.connected?
+        pull if @count < @threshold && @connection.connected?
         event = @queue.pop(timeout: 2 * @settings.pull_heartbeat)
         case event
         when :stop then break
         when :drain then next
         when :reset then reconnected
         when nil then missed_heartbeats
-        else receive(*event)
+        when Array then receive(*event)
         end
         check_missing if @missing == :pulling && monotonic >= @next_missing_check
       end
@@ -205,10 +213,8 @@ module ServiceMeshNats
         error: "#{error.class}: #{error.message}"))
     end
 
-    # Hands over what the inbox received before the drain, each message once
-    # it gets a permit, until the queue stays empty and nats-pure holds
-    # nothing more for the inbox. Once the drain is abandoned, each message
-    # goes to the runtime to nak.
+    # Hands over what the inbox received before the drain, until the queue
+    # stays empty and nats-pure holds nothing more for the inbox.
     def hand_over_received
       loop do
         event = @queue.pop(timeout: DRAIN_QUIET)
@@ -219,29 +225,23 @@ module ServiceMeshNats
         next unless inbox == @inbox && msg.header&.[](STATUS).nil?
         next if @settings.ordered? && !in_order?(msg)
 
-        if take_permit
-          @deliver.call(msg, arrival)
-        else
-          @abandon_nak.call(msg)
-        end
+        @deliver.call(msg, arrival)
       end
     end
 
-    # Passes each message still queued after the loop ended to the runtime to
-    # nak.
-    def abandon_queued
+    # Hands over each message still queued after the loop ended.
+    def hand_over_queued
       until @queue.empty?
         event = @queue.pop
         next unless event.is_a?(Array)
 
-        _inbox, msg, _arrival = event
-        @abandon_nak.call(msg) if msg.header&.[](STATUS).nil?
+        _inbox, msg, arrival = event
+        @deliver.call(msg, arrival) if msg.header&.[](STATUS).nil?
       end
     end
 
     # Asks for enough messages to bring the count back to +concurrency+.
     def pull
-      @request_ended = false
       batch = @concurrency - @count
       return unless batch.positive?
 
@@ -260,46 +260,42 @@ module ServiceMeshNats
       status = msg.header&.[](STATUS)
       return handle_status(msg, status) if status
       return if @settings.ordered? && !in_order?(msg)
-      unless take_permit
-        # A drain abandoned while the message waited for a permit.
-        @abandon_nak&.call(msg)
-        return
-      end
 
+      @deliver.call(msg, arrival)
       # A message from a pull forgotten by forget_pulls is not counted.
       @count -= 1 if @count.positive?
-      @deliver.call(msg, arrival)
     end
 
     def handle_status(msg, status)
+      description = msg.header[DESCRIPTION]
       case status
-      when "100"
-        nil
-      when "404", "408"
-        ended(msg)
-      when "503"
-        no_responders
+      when "100" then nil
+      when "408" then ended(msg)
+      when "503" then no_responders
+      when "400"
+        consume_error("#{status} #{description}")
+        @consume_stopped = true
       when "409"
-        case msg.header[DESCRIPTION]
+        case description
         when CONSUMER_DELETED then deleted
         when LEADERSHIP_CHANGE
           @count = 0
-          @request_ended = true
-        else ended(msg)
+          consume_error("#{status} #{description}")
+        else consume_error("#{status} #{description}")
         end
-      else
-        @logger.warn(Log.line("pull got an unexpected status", subject: @subject, stream: @consumer.stream,
-          status: status, description: msg.header[DESCRIPTION]))
-        ended(msg)
+      else consume_error("#{status} #{description}")
       end
     end
 
-    # A pull ended early. The server reports how many of its messages it did
-    # not send.
+    # A pull expired. The server reports how many of its messages it did not
+    # send.
     def ended(msg)
       @count -= msg.header[PENDING_MESSAGES].to_i
       @count = 0 if @count.negative?
-      @request_ended = true
+    end
+
+    def consume_error(error)
+      @logger.warn(Log.line("consume error", subject: @subject, stream: @consumer.stream, error: error))
     end
 
     # The server reported the consumer deleted.
@@ -362,15 +358,6 @@ module ServiceMeshNats
       true
     end
 
-    # Waits for a handler permit, or returns false when the loop is stopping
-    # or its drain was abandoned.
-    def take_permit
-      until @permits.try_acquire(1, PERMIT_POLL)
-        return false if @stopping || @abandon_nak
-      end
-      true
-    end
-
     # Neither a message nor a heartbeat arrived for twice the heartbeat.
     # While the connection is down, nothing is pulled or checked, because
     # nats-pure would send every pull at once on reconnect, and the reconnect
@@ -381,7 +368,7 @@ module ServiceMeshNats
       reason = "no message or heartbeat for #{2 * @settings.pull_heartbeat} seconds"
       return replace_consumer(reason) if @settings.ordered?
 
-      @logger.warn(Log.line("consume error", subject: @subject, stream: @consumer.stream, error: reason))
+      consume_error(reason)
       forget_pulls
     end
 
@@ -395,7 +382,6 @@ module ServiceMeshNats
 
     def forget_pulls
       @count = 0
-      @request_ended = true
     end
 
     # Replaces an ordered consumer with a new one on a new inbox, so nothing

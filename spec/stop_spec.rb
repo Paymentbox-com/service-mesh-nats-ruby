@@ -35,6 +35,10 @@ RSpec.describe ServiceMeshNats::Runtime, "stop", :nats do
     log.string.lines.grep(/nacked a message at the end of the drain/)
   end
 
+  def monotonic
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
   it "naks and logs a message whose handler outlasts the drain, and it is delivered again" do
     target = stream_target("OUTLAST")
     started = Queue.new
@@ -76,8 +80,12 @@ RSpec.describe ServiceMeshNats::Runtime, "stop", :nats do
     started.pop(timeout: 3)
     sleep 0.3
 
+    stopping = monotonic
     expect(runtime.stop(0.3)).to be(false)
 
+    # The waiting message gives up its wait for the permit when the drain
+    # ends, rather than when the running handler returns.
+    expect(monotonic - stopping).to be < 1
     expect(nak_lines.length).to eq(2)
     expect(nak_lines.join).to include("stream_sequence=1 handler_running=true")
     expect(nak_lines.join).to include("stream_sequence=2 handler_running=false")
@@ -118,7 +126,52 @@ RSpec.describe ServiceMeshNats::Runtime, "stop", :nats do
 
     expect(runtime.stop(2)).to be(true)
     expect(nak_lines).to eq([])
+    expect(log.string).not_to include("ERROR")
     expect(admin.jetstream.consumer_info("QUICK", "audit").num_ack_pending).to eq(0)
+  end
+
+  it "naks a message the pull loop still held when the drain ends" do
+    echo = ServiceMesh::Target.new(segments: %w[stop busy], kind: :route)
+    target = stream_target("HELD")
+    busy = Queue.new
+    core_handler = lambda do |message|
+      busy << true
+      sleep 2
+      message
+    end
+    runtime = start_runtime(runtime_config: config.merge("concurrency" => "2"),
+      endpoints: [ServiceMesh::Endpoint.new(target: echo, handler: core_handler)],
+      subscribers: [ServiceMesh::Subscriber.new(target: target, consumer_group: "audit", handler: ->(_) {})])
+    # Two core requests take both permits, so the pull loop waits for a
+    # permit with one message and holds the other in its queue.
+    threads = 2.times.map do
+      Thread.new { admin.request(ServiceMesh::Message.new(target: echo), "request_timeout" => "3") rescue nil } # rubocop:disable Style/RescueModifier
+    end
+    2.times { busy.pop(timeout: 3) }
+    publish(target, "first")
+    publish(target, "second")
+    sleep 0.5
+
+    expect(runtime.stop(0.3)).to be(false)
+    threads.each(&:join)
+
+    expect(nak_lines.length).to eq(2)
+    expect(nak_lines.join).to include("stream_sequence=1 handler_running=false")
+    expect(nak_lines.join).to include("stream_sequence=2 handler_running=false")
+  end
+
+  it "stops a subscriber whose consumer is missing without waiting for its next log line" do
+    target = stream_target("GONE")
+    runtime = start_runtime(subscribers: [ServiceMesh::Subscriber.new(target: target, consumer_group: "audit",
+      metadata: {"pull_expiry" => "2", "pull_heartbeat" => "0.5"}, handler: ->(_) {})])
+    sleep 0.5
+    admin.jetstream.delete_consumer("GONE", "audit")
+    deadline = monotonic + 5
+    sleep 0.05 until log.string.include?("consumer missing") || monotonic > deadline
+
+    stopping = monotonic
+    expect(runtime.stop(2)).to be(true)
+    expect(monotonic - stopping).to be < 1
   end
 
   it "answers core requests waiting for a handler when stop begins" do

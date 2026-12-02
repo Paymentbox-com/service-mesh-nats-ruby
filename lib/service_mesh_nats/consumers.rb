@@ -41,9 +41,9 @@ module ServiceMeshNats
       end
     end
 
-    # Opens the JetStream subscriber's consumer and a PullLoop that hands
-    # each message it takes a permit for to receive. Raises BadConfig for
-    # pull settings outside their limits, before the consumer is opened.
+    # Opens the JetStream subscriber's consumer and a PullLoop that passes
+    # each message to receive. Raises BadConfig for pull settings outside
+    # their limits, before the consumer is opened.
     def consume(subscription)
       settings = subscription.jetstream
       settings.check_pull_limits!
@@ -51,7 +51,7 @@ module ServiceMeshNats
       pool = @pool
       pull_loop = nil
       pull_loop = PullLoop.new(connection: @connection, subject: subscription.subject, settings: settings,
-        consumer: consumer, concurrency: @settings.concurrency, permits: @permits, logger: @logger) do |msg, arrival|
+        consumer: consumer, concurrency: @settings.concurrency, logger: @logger) do |msg, arrival|
         receive(pool, subscription, pull_loop, msg, arrival)
       end
     end

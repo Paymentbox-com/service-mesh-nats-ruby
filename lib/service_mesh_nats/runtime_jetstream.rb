@@ -6,16 +6,17 @@ module ServiceMeshNats
   class Runtime
     private
 
-    # Handles a message a pull loop took a permit for. +pool+ is the pool of
-    # the start that opened the pull loop.
+    # Handles a message from a pull loop. The pull loop's thread waits here
+    # until the message gets a permit, or until the runtime stops accepting
+    # and naks it. +pool+ is the pool of the start that opened the pull loop.
     def receive(pool, subscription, pull_loop, msg, arrival)
       delivery = Delivery.new(msg, subscription, pull_loop, arrival)
       acks = acks?(subscription, pull_loop.consumer)
       # The delivery is tracked before dispatch so stop can nak it even while
-      # it waits for the pool. Otherwise the server holds it until its ack
+      # it waits for a permit. Otherwise the server holds it until its ack
       # wait runs out.
       @pending_lock.synchronize { @pending[delivery] = true } if acks
-      dispatched = dispatch(pool, permit_held: true) { serve_jetstream(delivery) }
+      dispatched = dispatch(pool) { serve_jetstream(delivery) }
       abandon(delivery) if acks && !dispatched
     end
 
@@ -124,18 +125,13 @@ module ServiceMeshNats
       @pending_lock.synchronize { @pending.delete(delivery) }
     end
 
-    # Closes intake, naks every delivery not yet settled, and has each pull
-    # loop give up on the messages it still holds, which are nacked too.
+    # Closes intake, naks every delivery not yet settled, and waits for each
+    # pull loop to pass on the messages it still holds. Intake is closed, so
+    # receive naks each of them too.
     def abandon_drain(pull_loops)
       self.accepting = false
       abandon_pending
-      pull_loops.each do |subscription, pull_loop|
-        pull_loop.abandon do |msg|
-          next unless acks?(subscription, pull_loop.consumer)
-
-          abandon(Delivery.new(msg, subscription, pull_loop, Time.now))
-        end
-      end
+      pull_loops.each_value(&:abandon)
     end
 
     # Naks every delivery not yet settled.

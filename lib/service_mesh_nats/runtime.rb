@@ -40,25 +40,19 @@ module ServiceMeshNats
       @subscriptions = []
       endpoints.each do |endpoint|
         subscription = Target.prepare_subscription(endpoint.target, :route, "Endpoint", endpoint.consumer_group,
-          @settings.deployment_group)
-        unless endpoint.handler.respond_to?(:call)
-          raise ArgumentError, "Endpoint #{subscription.subject} handler must respond to call"
-        end
+          @settings.deployment_group, endpoint.handler)
         stream = Target.merge_settings(endpoint.target, endpoint.metadata)[STREAM_KEY].to_s
         unless stream.empty?
           raise BadConfig, "#{STREAM_KEY}=#{stream.inspect} on endpoint #{subscription.subject} applies to subscribers only"
         end
-        @subscriptions << subscription.with(handler: endpoint.handler)
+        @subscriptions << subscription
       end
       subscribers.each do |subscriber|
         subscription = Target.prepare_subscription(subscriber.target, :topic, "Subscriber", subscriber.consumer_group,
-          @settings.deployment_group)
-        unless subscriber.handler.respond_to?(:call)
-          raise ArgumentError, "Subscriber #{subscription.subject} handler must respond to call"
-        end
+          @settings.deployment_group, subscriber.handler)
         settings = Target.merge_settings(subscriber.target, subscriber.metadata)
         jetstream = JetStreamSettings.parse(settings, subscription.subject, subscription.queue, @settings)
-        @subscriptions << subscription.with(handler: subscriber.handler, jetstream: jetstream)
+        @subscriptions << subscription.with(jetstream: jetstream)
       end
 
       @lock = Mutex.new
@@ -153,13 +147,8 @@ module ServiceMeshNats
 
         deadline = monotonic + drain
         finished = wait_subscriptions_drained(nats_subscriptions, deadline) &&
-          wait_consumers_closed(pull_loops, deadline)
-        if finished
-          self.accepting = false
-          @pool.shutdown
-          finished = @pool.wait_for_termination([deadline - monotonic, 0].max)
-        end
-
+          wait_consumers_closed(pull_loops, deadline) &&
+          wait_handlers_finished(deadline)
         if finished
           flush_on_stop
         else
@@ -179,6 +168,14 @@ module ServiceMeshNats
     def check_startable
       raise AlreadyStarted if @state == :running
       raise Stopped if @state == :stopped
+    end
+
+    # Closes intake and waits for the handlers already on the pool. Returns
+    # false when +deadline+ passes first.
+    def wait_handlers_finished(deadline)
+      self.accepting = false
+      @pool.shutdown
+      @pool.wait_for_termination([deadline - monotonic, 0].max)
     end
 
     def monotonic
