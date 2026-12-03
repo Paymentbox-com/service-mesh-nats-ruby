@@ -561,10 +561,15 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
       jetstream.add_consumer("MISSING", durable_name: "audit", filter_subject: "consume.missing")
       sleep 1
       logged = missing_logs
+      # The server answers each lookup, and this subscriber only counts them.
+      lookups = Queue.new
+      admin.connection.subscribe("$JS.API.CONSUMER.INFO.MISSING.audit") { |msg| lookups << msg }
+      admin.connection.flush
       sleep 1
       publish(target, "back")
 
       expect(missing_logs).to eq(logged)
+      expect(lookups.size).to eq(0)
       expect(seen.pop(timeout: 5)).to eq("back")
     end
   end
