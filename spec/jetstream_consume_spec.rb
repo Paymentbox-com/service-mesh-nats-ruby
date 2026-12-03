@@ -442,6 +442,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
       send_status(inbox, "409", "Leadership Change")
 
       again, = requests.pop(timeout: 1)
+      expect(again).not_to be_nil
       expect(again["batch"]).to eq(4)
       expect(consume_errors.first).to include("stream=LEADER error=409 Leadership Change")
     end
@@ -449,7 +450,11 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
     it "logs a bad request once and stops pulling until the runtime stops" do
       target = stream_target("BADREQUEST")
       requests = pulls("BADREQUEST")
-      runtime = start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: fast_heartbeat)])
+      # The real pull stays open on the server after the fake 400 and expires
+      # after 1 second, inside the wait below, so a loop that kept pulling
+      # would pull again when its 408 arrives.
+      runtime = start_runtime(subscribers: [subscriber(target, ->(_) {},
+        metadata: {"pull_expiry" => "1", "pull_heartbeat" => "0.5"})])
       _request, inbox = requests.pop(timeout: 3)
 
       send_status(inbox, "400", "Bad Request")
@@ -457,8 +462,16 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
       expect(requests.pop(timeout: 1.5)).to be_nil
       expect(consume_errors.length).to eq(1)
       expect(consume_errors.first).to include("stream=BADREQUEST error=400 Bad Request")
+      # stop runs on its own thread, so a loop that is never woken fails the
+      # test instead of hanging the suite. stop holds the runtime's lock while
+      # it waits, so a stuck stop is killed to free the lock for the after
+      # hook's stop.
       stopping = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      expect(runtime.stop(2)).to be(true)
+      stopper = Thread.new { runtime.stop(2) }
+      finished = stopper.join(3)
+      stopper.kill unless finished
+      expect(finished).not_to be_nil
+      expect(stopper.value).to be(true)
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - stopping).to be < 1
     end
   end
