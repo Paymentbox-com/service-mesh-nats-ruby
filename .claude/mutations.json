@@ -43,7 +43,7 @@
   },
   {
    "id": "cons-backoff",
-   "path": "lib/service_mesh_nats/consumers.rb",
+   "path": "lib/service_mesh_nats/consumer.rb",
    "old": "[[delivered - 1, backoff.length - 1].min]",
    "new": "[[delivered, backoff.length - 1].min]",
    "intent": "Each delivery's deadline uses the next backoff entry instead of its own.",
@@ -51,7 +51,7 @@
   },
   {
    "id": "cons-last",
-   "path": "lib/service_mesh_nats/consumers.rb",
+   "path": "lib/service_mesh_nats/consumer.rb",
    "old": "delivered >= max_deliver",
    "new": "delivered > max_deliver",
    "intent": "The final-failure error is not logged on the last delivery.",
@@ -75,7 +75,7 @@
   },
   {
    "id": "js-boot-nojs",
-   "path": "lib/service_mesh_nats/jetstream.rb",
+   "path": "lib/service_mesh_nats/runtime/nats_subscriptions.rb",
    "old": "return nil if error.err_code.nil? || JETSTREAM_NOT_ENABLED.include?(error.err_code)",
    "new": "return nil if JETSTREAM_NOT_ENABLED.include?(error.err_code)",
    "intent": "Start fails on a server without JetStream.",
@@ -83,15 +83,15 @@
   },
   {
    "id": "js-boot-replies",
-   "path": "lib/service_mesh_nats/jetstream.rb",
-   "old": "        next unless subscription.replies\n\n",
+   "path": "lib/service_mesh_nats/runtime/nats_subscriptions.rb",
+   "old": "          next unless subscription.replies\n\n",
    "new": "",
    "intent": "The boot check also fails start for a stream covering a subscriber's subject.",
    "expect": "killed"
   },
   {
    "id": "js-heartbeat-ordered",
-   "path": "lib/service_mesh_nats/jetstream.rb",
+   "path": "lib/service_mesh_nats/jetstream_settings.rb",
    "old": "(expiry < 10) ? expiry / 2 : 5.0",
    "new": "expiry / 2",
    "intent": "An ordered consumer's default heartbeat is half the expiry instead of 5 seconds.",
@@ -99,7 +99,7 @@
   },
   {
    "id": "js-ordered-memory",
-   "path": "lib/service_mesh_nats/jetstream.rb",
+   "path": "lib/service_mesh_nats/jetstream_settings.rb",
    "old": "      config = config.merge(mem_storage: true, num_replicas: 1) if ordered\n",
    "new": "",
    "intent": "An ordered consumer is stored on disk with the stream's replicas.",
@@ -265,42 +265,42 @@
   },
   {
    "id": "rd-accepting",
-   "path": "lib/service_mesh_nats/runtime_dispatch.rb",
-   "old": "        unless @accepting && pool.running?\n",
-   "new": "        unless pool.running?\n",
+   "path": "lib/service_mesh_nats/runtime/dispatch.rb",
+   "old": "          unless @accepting && pool.running?\n",
+   "new": "          unless pool.running?\n",
    "intent": "Messages are dispatched after the runtime stopped accepting.",
    "expect": "survives",
    "reason": "Race guard. The check before the lock already returns false once the runtime stops accepting."
   },
   {
    "id": "rd-wait-accepting",
-   "path": "lib/service_mesh_nats/runtime_dispatch.rb",
-   "old": "        return false unless accepting? && pool.running?\n",
-   "new": "        return false unless pool.running?\n",
+   "path": "lib/service_mesh_nats/runtime/dispatch.rb",
+   "old": "          return false unless accepting? && pool.running?\n",
+   "new": "          return false unless pool.running?\n",
    "intent": "A message waiting for a permit keeps waiting after the drain ends, so stop waits for running handlers.",
    "expect": "killed"
   },
   {
    "id": "rj-abandon-untrack",
-   "path": "lib/service_mesh_nats/runtime_jetstream.rb",
-   "old": "      running, ok = delivery.settle\n      return unless ok\n\n      untrack(delivery)\n",
-   "new": "      running, ok = delivery.settle\n      return unless ok\n\n",
+   "path": "lib/service_mesh_nats/runtime/jetstream.rb",
+   "old": "        running, ok = delivery.settle\n        return unless ok\n\n        untrack(delivery)\n",
+   "new": "        running, ok = delivery.settle\n        return unless ok\n\n",
    "intent": "An abandoned delivery stays tracked.",
    "expect": "survives",
    "reason": "Nothing reads @pending after abandon_drain."
   },
   {
    "id": "rj-begin",
-   "path": "lib/service_mesh_nats/runtime_jetstream.rb",
-   "old": "      return if acks && !delivery.begin\n",
-   "new": "      delivery.begin\n",
+   "path": "lib/service_mesh_nats/runtime/jetstream.rb",
+   "old": "        return if acks && !delivery.begin\n",
+   "new": "        delivery.begin\n",
    "intent": "A delivery stop already nacked still runs its handler.",
    "expect": "survives",
    "reason": "Guards the race between pool.post and the block starting after stop settled the delivery. No test can hold that timing."
   },
   {
    "id": "rj-double",
-   "path": "lib/service_mesh_nats/runtime_jetstream.rb",
+   "path": "lib/service_mesh_nats/runtime/jetstream.rb",
    "old": "msg.ack_sync(timeout: @client.request_timeout)",
    "new": "msg.ack",
    "intent": "double acks without waiting for the server's confirmation.",
@@ -308,7 +308,7 @@
   },
   {
    "id": "rj-late",
-   "path": "lib/service_mesh_nats/runtime_jetstream.rb",
+   "path": "lib/service_mesh_nats/runtime/jetstream.rb",
    "old": "if now > deadline",
    "new": "if now < deadline",
    "intent": "The late-start warning is logged for handlers that started on time.",
@@ -316,7 +316,7 @@
   },
   {
    "id": "rj-nak-delay",
-   "path": "lib/service_mesh_nats/runtime_jetstream.rb",
+   "path": "lib/service_mesh_nats/runtime/jetstream.rb",
    "old": "delay ? delivery.msg.nak(delay: (delay * PullLoop::NANOSECONDS).round) : delivery.msg.nak",
    "new": "delivery.msg.nak",
    "intent": "nak_delay is ignored.",
@@ -324,31 +324,31 @@
   },
   {
    "id": "rj-receive-abandon",
-   "path": "lib/service_mesh_nats/runtime_jetstream.rb",
-   "old": "      abandon(delivery) if acks && !dispatched\n",
+   "path": "lib/service_mesh_nats/runtime/jetstream.rb",
+   "old": "        abandon(delivery) if acks && !dispatched\n",
    "new": "",
    "intent": "A message the pull loop hands over after the drain ends is not nacked.",
    "expect": "killed"
   },
   {
    "id": "rj-settle-once",
-   "path": "lib/service_mesh_nats/runtime_jetstream.rb",
-   "old": "      _running, ok = delivery.settle\n      return unless ok\n\n      untrack(delivery)\n      if failure",
-   "new": "      _running, ok = delivery.settle\n\n      untrack(delivery)\n      if failure",
+   "path": "lib/service_mesh_nats/runtime/jetstream.rb",
+   "old": "        _running, ok = delivery.settle\n        return unless ok\n\n        untrack(delivery)\n        if failure",
+   "new": "        _running, ok = delivery.settle\n\n        untrack(delivery)\n        if failure",
    "intent": "A handler finishing after stop nacked its delivery acks it too.",
    "expect": "killed"
   },
   {
    "id": "rj-track",
-   "path": "lib/service_mesh_nats/runtime_jetstream.rb",
-   "old": "      @pending_lock.synchronize { @pending[delivery] = true } if acks\n",
+   "path": "lib/service_mesh_nats/runtime/jetstream.rb",
+   "old": "        @pending_lock.synchronize { @pending[delivery] = true } if acks\n",
    "new": "",
    "intent": "Stop does not nak deliveries that are waiting or running.",
    "expect": "killed"
   },
   {
    "id": "rp-group-none",
-   "path": "lib/service_mesh_nats/runtime_public.rb",
+   "path": "lib/service_mesh_nats/receiver.rb",
    "old": "@subscription.queue || ServiceMesh::CONSUMER_GROUP_NONE",
    "new": "@subscription.queue",
    "intent": "A none receiver reports nil as its consumer group.",
@@ -356,7 +356,7 @@
   },
   {
    "id": "rp-running",
-   "path": "lib/service_mesh_nats/runtime_public.rb",
+   "path": "lib/service_mesh_nats/runtime.rb",
    "old": "        next nil unless @state == :running\n",
    "new": "",
    "intent": "receiver returns a receiver after stop.",
@@ -364,18 +364,18 @@
   },
   {
    "id": "rr-abort-accepting",
-   "path": "lib/service_mesh_nats/runtime_receivers.rb",
-   "old": "      @pool.kill\n      self.accepting = false\n",
-   "new": "      @pool.kill\n",
+   "path": "lib/service_mesh_nats/runtime/nats_subscriptions.rb",
+   "old": "        @pool.kill\n        self.accepting = false\n",
+   "new": "        @pool.kill\n",
    "intent": "A failed start leaves the runtime accepting.",
    "expect": "survives",
    "reason": "Redundant once abort_start kills the pool, because dispatch also requires pool.running?."
   },
   {
    "id": "rr-abort-order",
-   "path": "lib/service_mesh_nats/runtime_receivers.rb",
-   "old": "      @pool.kill\n      self.accepting = false\n      pull_loops.each_value(&:stop)\n",
-   "new": "      pull_loops.each_value(&:stop)\n      @pool.kill\n      self.accepting = false\n",
+   "path": "lib/service_mesh_nats/runtime/nats_subscriptions.rb",
+   "old": "        @pool.kill\n        self.accepting = false\n        pull_loops.each_value(&:stop)\n",
+   "new": "        pull_loops.each_value(&:stop)\n        @pool.kill\n        self.accepting = false\n",
    "intent": "A failed start waits for a pull loop's message to get a permit before it returns.",
    "expect": "survives",
    "reason": "Needs a start that fails within one server round trip of a pull loop's message waiting for a permit."
