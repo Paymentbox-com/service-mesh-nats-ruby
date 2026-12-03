@@ -1,33 +1,6 @@
 # frozen_string_literal: true
 
 module ServiceMeshNats
-  class Runtime
-    # The client this runtime was built from, in every state. Its request and
-    # publish raise Closed after stop. Closing it directly ends the runtime's
-    # connection.
-    attr_reader :client
-
-    # The client's service map. This runtime does not otherwise use it.
-    def service_map
-      @client.service_map
-    end
-
-    # The runtime's Receiver for +target+'s endpoint or subscriber while the
-    # runtime is running, or nil when it is not running or has neither for
-    # +target+. Targets are equal when their segments, kind, and metadata
-    # are, so a target's kind decides which receiver it can match.
-    def receiver(target)
-      @lock.synchronize do
-        next nil unless @state == :running
-
-        subscription = @subscriptions.find { |candidate| candidate.target == target }
-        next nil unless subscription
-
-        Receiver.new(@client, subscription, @pull_loops[subscription])
-      end
-    end
-  end
-
   # An endpoint or subscriber the runtime is running. It reads the settings
   # the runtime uses, which are the Endpoint's or Subscriber's metadata over
   # its Target's metadata.

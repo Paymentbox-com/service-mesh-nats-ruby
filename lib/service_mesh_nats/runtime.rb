@@ -3,6 +3,11 @@
 require "concurrent"
 require "logger"
 require "nats/io/client"
+require_relative "runtime/dispatch"
+require_relative "runtime/nats_subscriptions"
+require_relative "runtime/core"
+require_relative "runtime/consumers"
+require_relative "runtime/jetstream"
 
 module ServiceMeshNats
   # The service process: subscribes endpoints and subscribers on one NATS
@@ -11,14 +16,24 @@ module ServiceMeshNats
   # subscriber, and a message waits for one of those permits before its
   # handler is posted to the pool.
   class Runtime
+    include Dispatch
+    include NatsSubscriptions
+    include Core
+    include Consumers
+    include JetStream
+
     # A validated Endpoint or Subscriber. queue nil means a plain subscription.
     # jetstream is a Subscriber's JetStreamSettings, and nil for an Endpoint
     # or a Subscriber without STREAM_KEY.
     Subscription = Data.define(:subject, :queue, :target, :handler, :replies, :jetstream)
 
     FLUSH_BUDGET = 5.0
-    PERMIT_POLL = 0.1
     DRAIN_POLL = 0.05
+
+    # The client this runtime was built from, in every state. Its request and
+    # publish raise Closed after stop. Closing it directly ends the runtime's
+    # connection.
+    attr_reader :client
 
     # Reads ServiceMesh::DEPLOYMENT_GROUP_KEY, CONCURRENCY_KEY,
     # MAX_DELIVER_KEY, PULL_EXPIRY_KEY, and PULL_HEARTBEAT_KEY from +config+.
@@ -160,6 +175,26 @@ module ServiceMeshNats
         @nats_subscriptions = []
         @pull_loops = {}
         finished
+      end
+    end
+
+    # The client's service map. This runtime does not otherwise use it.
+    def service_map
+      @client.service_map
+    end
+
+    # The runtime's Receiver for +target+'s endpoint or subscriber while the
+    # runtime is running, or nil when it is not running or has neither for
+    # +target+. Targets are equal when their segments, kind, and metadata
+    # are, so a target's kind decides which receiver it can match.
+    def receiver(target)
+      @lock.synchronize do
+        next nil unless @state == :running
+
+        subscription = @subscriptions.find { |candidate| candidate.target == target }
+        next nil unless subscription
+
+        Receiver.new(@client, subscription, @pull_loops[subscription])
       end
     end
 

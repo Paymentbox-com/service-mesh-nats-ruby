@@ -56,6 +56,15 @@ module ServiceMeshNats
   # set it.
   PULL_HEARTBEAT_KEY = "pull_heartbeat"
 
+  # Metadata keys the runtime adds to each JetStream delivery it hands to a
+  # handler, from the delivery's JetStream metadata.
+  STREAM_METADATA_KEY = "Mesh-Nats-Stream"
+  CONSUMER_METADATA_KEY = "Mesh-Nats-Consumer"
+  STREAM_SEQUENCE_METADATA_KEY = "Mesh-Nats-Stream-Sequence"
+  CONSUMER_SEQUENCE_METADATA_KEY = "Mesh-Nats-Consumer-Sequence"
+  NUM_PENDING_METADATA_KEY = "Mesh-Nats-Num-Pending"
+  TIMESTAMP_METADATA_KEY = "Mesh-Nats-Timestamp"
+
   DEFAULT_URL = "nats://127.0.0.1:4222"
   DEFAULT_CONNECT_TIMEOUT = 5.0
   DEFAULT_REQUEST_TIMEOUT = 30.0

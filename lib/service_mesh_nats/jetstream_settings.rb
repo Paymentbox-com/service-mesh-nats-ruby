@@ -1,18 +1,6 @@
 # frozen_string_literal: true
 
-require "nats/io/client"
-require "time"
-
 module ServiceMeshNats
-  # Metadata keys the runtime adds to each JetStream delivery it hands to a
-  # handler, from the delivery's JetStream metadata.
-  STREAM_METADATA_KEY = "Mesh-Nats-Stream"
-  CONSUMER_METADATA_KEY = "Mesh-Nats-Consumer"
-  STREAM_SEQUENCE_METADATA_KEY = "Mesh-Nats-Stream-Sequence"
-  CONSUMER_SEQUENCE_METADATA_KEY = "Mesh-Nats-Consumer-Sequence"
-  NUM_PENDING_METADATA_KEY = "Mesh-Nats-Num-Pending"
-  TIMESTAMP_METADATA_KEY = "Mesh-Nats-Timestamp"
-
   # A Subscriber's JetStream settings, read when the runtime is built.
   #
   # +group+ is the consumer's name, and nil means a consumer group of
@@ -123,88 +111,4 @@ module ServiceMeshNats
       raise BadConfig, "#{PULL_HEARTBEAT_KEY}=#{pull_heartbeat} must be no more than half of #{PULL_EXPIRY_KEY}=#{pull_expiry}"
     end
   end
-
-  # Checks endpoint subjects against streams, and describes JetStream
-  # deliveries.
-  module JetStream
-    # The JetStream API error codes for JetStream not enabled on the server,
-    # and not enabled for the account.
-    JETSTREAM_NOT_ENABLED = [10_076, 10_039].freeze
-
-    # Raises StreamCoversRoute when a stream covers the subject of an endpoint
-    # in +subscriptions+. A server without JetStream has no streams, so the
-    # check passes when nothing answers the lookup or JetStream is not
-    # enabled. Other nats-pure errors pass through unchanged.
-    def self.check_endpoint_streams(jetstream, subscriptions)
-      subscriptions.each do |subscription|
-        next unless subscription.replies
-
-        begin
-          name = jetstream.find_stream_name_by_subject(subscription.subject)
-        rescue NATS::JetStream::Error::NotFound
-          next
-        rescue NATS::JetStream::Error::ServiceUnavailable => error
-          # nats-pure raises it without an error code when nothing answered.
-          return nil if error.err_code.nil? || JETSTREAM_NOT_ENABLED.include?(error.err_code)
-
-          raise
-        end
-        raise StreamCoversRoute.new(subscription.subject, name)
-      end
-      nil
-    end
-
-    # Adds +delivery+, a message's JetStream metadata from nats-pure, to the
-    # handler's metadata.
-    def self.delivery_metadata(metadata, delivery)
-      metadata[ServiceMesh::DELIVERY_ATTEMPT_KEY] = delivery.num_delivered.to_s
-      metadata[STREAM_METADATA_KEY] = delivery.stream
-      metadata[CONSUMER_METADATA_KEY] = delivery.consumer
-      metadata[STREAM_SEQUENCE_METADATA_KEY] = delivery.sequence.stream.to_s
-      metadata[CONSUMER_SEQUENCE_METADATA_KEY] = delivery.sequence.consumer.to_s
-      metadata[NUM_PENDING_METADATA_KEY] = delivery.num_pending.to_s
-      metadata[TIMESTAMP_METADATA_KEY] = delivery.timestamp.utc.iso8601(9)
-    end
-  end
-  private_constant :JetStream
-
-  # A JetStream message on its way from a pull loop to its handler. It is
-  # tracked from when the runtime receives it until its handler's result or
-  # Runtime#stop settles it, whichever comes first.
-  class Delivery
-    attr_reader :msg, :subscription, :pull_loop, :arrival
-
-    def initialize(msg, subscription, pull_loop, arrival)
-      @msg = msg
-      @subscription = subscription
-      @pull_loop = pull_loop
-      @arrival = arrival
-      @state = :waiting
-      @lock = Mutex.new
-    end
-
-    # Marks the handler running, and returns false when stop already
-    # settled the delivery.
-    def begin
-      @lock.synchronize do
-        next false if @state == :settled
-
-        @state = :running
-        true
-      end
-    end
-
-    # Marks the delivery settled. Returns [running, ok]: ok is false when it
-    # already was settled, and running tells whether its handler had begun.
-    def settle
-      @lock.synchronize do
-        next [false, false] if @state == :settled
-
-        running = @state == :running
-        @state = :settled
-        [running, true]
-      end
-    end
-  end
-  private_constant :Delivery
 end
