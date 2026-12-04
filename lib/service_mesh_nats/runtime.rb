@@ -10,8 +10,8 @@ require_relative "runtime/consumers"
 require_relative "runtime/jetstream"
 
 module ServiceMeshNats
-  # The service process: subscribes endpoints and subscribers on one NATS
-  # connection and runs their handlers on a bounded thread pool. At most
+  # A Runtime subscribes endpoints and subscribers on one NATS connection
+  # and runs their handlers on a bounded thread pool. At most
   # CONCURRENCY_KEY handlers run at once across every endpoint and
   # subscriber, and a message waits for one of those permits before its
   # handler is posted to the pool.
@@ -114,7 +114,8 @@ module ServiceMeshNats
         pull_loops = {}
         begin
           open_receivers(nats_subscriptions, pull_loops)
-          # Ensure the server has every subscription before start returns.
+          # Flushing makes sure the server has every subscription before start
+          # returns.
           @connection.flush(FLUSH_BUDGET)
           pull_loops.each_value(&:start)
         rescue => error
@@ -135,7 +136,7 @@ module ServiceMeshNats
     # for in-flight handlers, flushes, and closes the client. Returns true
     # when every handler finished, false when some were abandoned. A runtime
     # that is not running returns true and leaves the client as it is. A
-    # client the caller closed directly is treated as gone: nothing is
+    # client the caller closed directly is treated as gone, so nothing is
     # flushed and the drain result is still returned.
     #
     # Draining stops new deliveries and hands the messages already received
@@ -220,7 +221,7 @@ module ServiceMeshNats
     def flush_on_stop
       @client.connection.flush(FLUSH_BUDGET)
     rescue Closed
-      # The caller closed the client directly; there is nothing to flush.
+      # The caller closed the client directly, so there is nothing to flush.
     rescue => error
       @logger.warn(Log.line("flush during stop failed", error: error.message))
     end

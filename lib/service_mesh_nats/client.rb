@@ -108,7 +108,7 @@ module ServiceMeshNats
     # client's config. When they carry STREAM_KEY, the message goes out as a
     # JetStream publish that expects that stream, and publish waits for the
     # stream's ack, bounded by REQUEST_TIMEOUT_KEY. nats-pure's errors pass
-    # through unchanged: NATS::Timeout on expiry,
+    # through unchanged. They include NATS::Timeout on expiry,
     # NATS::JetStream::Error::NoStreamResponse when no stream takes the
     # subject, and NATS::JetStream::Error::APIError when the stream refuses the
     # message.

@@ -2,9 +2,9 @@
 
 module ServiceMeshNats
   class Runtime
-    # Opens, drains, and closes the runtime's NATS subscriptions: a core
-    # subscription for each endpoint and core subscriber, and a pull loop for
-    # each JetStream subscriber.
+    # Opens, drains, and closes the runtime's NATS subscriptions. There is a
+    # core subscription for each endpoint and core subscriber, and a pull loop
+    # for each JetStream subscriber.
     module NatsSubscriptions
       # The JetStream API error codes for JetStream not enabled on the server,
       # and not enabled for the account.

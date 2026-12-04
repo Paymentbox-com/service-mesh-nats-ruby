@@ -24,7 +24,7 @@ come from the `service_mesh` gem.
 gem "service_mesh_nats"
 ```
 
-Requires Ruby 3.3 or newer and a reachable NATS server. The gem depends on
+The gem needs Ruby 3.3 or newer and a reachable NATS server. It depends on
 `service_mesh` and `nats-pure`.
 
 ## Usage
@@ -69,7 +69,7 @@ builds a client itself and calls `close` when done. `runtime.service_map` and
 ## Documentation
 
 - [Examples](docs/examples.md): a server process, a call-only client process, and consumer groups
-- [Public API](docs/public-api.md): every public constant and method in `ServiceMeshNats`
+- [Public API](docs/public-api.md): the constants and methods in `ServiceMeshNats` that applications use
 - [Transport Specific Implementation](docs/transport-specific-implementation.md): subjects, configuration, settings, metadata, delivery, handler failure, timeouts, concurrency, lifecycle, logging, and errors
 - [JetStream](docs/jetstream.md): publishing to streams, consuming through consumers, their options, and inspecting streams and consumers
 - [Development](docs/development.md): the recipes and the tests

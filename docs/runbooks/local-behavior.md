@@ -39,8 +39,8 @@ These are the other flags.
 |---|---|---|---|
 | Both | `--kind` | `topic` | `route` for an endpoint and `request`, `topic` for a subscriber and `publish`. |
 | Both | `--subject` | `demo.created` | The target's subject. |
-| `serve` | `--group` | none | The `consumer_group` field: unset for the deployment group, `none`, or a name. |
-| `serve` | `--fail N` | `0` | Fail the first N handler calls. |
+| `serve` | `--group` | none | The `consumer_group` field. Leaving it unset uses the deployment group. Other values are `none` or a name. |
+| `serve` | `--fail N` | `0` | The number of handler calls that fail, starting with the first. |
 | `serve` | `--work SECONDS` | `0` | How long each handler call runs. |
 | `serve` | `--drain SECONDS` | `10` | The drain budget `stop` gets on Ctrl-C. |
 | `send` | `--n` | `1` | How many messages to send. |
@@ -335,7 +335,7 @@ the rest in the other, and no message reaches both. A third `serve` with
 ### Ack Policies
 
 `double` and `explicit` create the same consumer on the server, with NATS's
-explicit ack policy. They differ in how the runtime sends each ack: `double`
+explicit ack policy. They differ in how the runtime sends each ack. `double`
 sends it as a request and waits for the server to confirm it, and `explicit`
 publishes it without waiting. A plain subscriber on the stream's ack subjects
 shows the difference, because only a request carries a reply subject. This
@@ -406,7 +406,7 @@ final-failure error:
 ERROR service_mesh_nats: message will not be delivered again subject=demo.created stream=DEMO_CREATED consumer=retry stream_sequence=19 delivery_attempt=3 max_deliver=3
 ```
 
-A failed handler's message is nacked, and a nak without `nak_delay` sends it
+A failed handler's message is nacked, and a nack without `nak_delay` sends it
 again right away. `backoff` applies only when a delivery is not settled before
 its deadline, so it shows with a handler that runs past its deadline:
 
@@ -481,14 +481,15 @@ With `deliver_policy=all` it replays the whole stream, and its handlers get
 no `Mesh-Deadline`. Each start creates a new consumer for both commands.
 
 An ordered consumer that disappears is replaced. With the ordered `serve`
-running, deleting its consumer by the name it printed:
+running, these commands delete its consumer by the name it printed and
+publish one message:
 
 ```sh
 streams rm-consumer DEMO_CREATED CJ9dT60BuuIwa1mMedKxLP
 send --set stream=DEMO_CREATED
 ```
 
-makes terminal 2 print:
+Terminal 2 then prints:
 
 ```
 WARN service_mesh_nats: replacing the ordered consumer subject=demo.created stream=DEMO_CREATED consumer=CJ9dT60BuuIwa1mMedKxLP reason=the server reported the consumer deleted
@@ -528,10 +529,11 @@ outranks the target's. The second exits with
 
 ### Pulls and concurrency
 
-A subscriber keeps up to `concurrency` messages owed by the server or waiting
-for a handler, on top of the ones its handlers are running. With handlers
-that hold every slot, that number shows as ack pending, because the server
-counts every message the subscriber has taken as unacked.
+A subscriber counts the messages it has asked for and not yet handed to a
+handler, up to `concurrency`, on top of the ones its handlers are running. A
+message waiting for a free handler stays in that count. With handlers that
+hold every slot, the running and waiting messages show as ack pending,
+because the server counts every message the subscriber has taken as unacked.
 
 ```sh
 # terminal 2
@@ -549,14 +551,14 @@ consumer "pull1": pending 18, ack pending 2, redelivered 0, ...
 ```
 
 With `--group pull4 --cfg concurrency=4`, four run and three wait, because
-the subscriber pulls for the difference once fewer than half of
-`concurrency` are owed or waiting:
+the subscriber pulls for the difference once its count drops below half of
+`concurrency`, rounded up:
 
 ```
 consumer "pull4": pending 13, ack pending 7, redelivered 0, ...
 ```
 
-Ctrl-C ends each 1s drain and naks every message the subscriber held, 2 and
+Ctrl-C ends each 1s drain and nacks every message the subscriber held, 2 and
 7 of them.
 
 `pull_expiry` and `pull_heartbeat` go to the server with each pull. Their
@@ -609,7 +611,7 @@ send --set stream=DEMO_CREATED --md Mesh-Message-Id=drain-$(date +%s)
 # terminal 2, within 30s of "call 1", while the handler runs: Ctrl-C
 ```
 
-The drain ends before the handler, so `stop` naks the message and returns
+The drain ends before the handler, so `stop` nacks the message and returns
 `false`:
 
 ```

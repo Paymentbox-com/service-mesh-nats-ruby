@@ -354,14 +354,14 @@ again every 5 seconds while the subscriber still receives nothing from it.
 What follows depends on whether the connection was up when the consumer was
 deleted:
 
-- Deleted while connected, the server says so on the open pull, and the
-  subscriber stops pulling. It receives nothing until the next `start`, even
-  when the consumer is created again.
-- Deleted while disconnected, each pull after the reconnect gets no
-  responders, and the subscriber keeps pulling once a second. When a
-  consumer with the same name is created again, by another instance's
-  `start` or outside the runtime, the next pull gets messages and the log
-  stops.
+- When the consumer is deleted while connected, the server says so on the
+  open pull, and the subscriber stops pulling. It receives nothing until the
+  next `start`, even when the consumer is created again.
+- When the consumer is deleted while disconnected, each pull after the
+  reconnect gets no responders, and the subscriber keeps pulling once a
+  second. When a consumer with the same name is created again, by another
+  instance's `start` or outside the runtime, the next pull gets messages and
+  the log stops.
 
 A pull that reaches the server while its consumer is being deleted can get no
 answer at all. The subscriber then learns the consumer is gone only after two

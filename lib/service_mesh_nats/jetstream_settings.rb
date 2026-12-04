@@ -45,7 +45,7 @@ module ServiceMeshNats
       group.nil? && ack_policy == :none
     end
 
-    # nats.go's default heartbeat: half of the expiry, capped at 30 seconds.
+    # nats.go's default heartbeat is half of the expiry, capped at 30 seconds.
     # An ordered consumer's is 5 seconds, or half of the expiry when that is
     # under 10 seconds.
     def self.default_heartbeat(expiry, ordered)

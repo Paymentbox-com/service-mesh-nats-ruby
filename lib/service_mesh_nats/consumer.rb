@@ -6,8 +6,8 @@ module ServiceMeshNats
   # is a list of seconds or nil. max_deliver is -1 when deliveries are
   # unlimited.
   Consumer = Data.define(:stream, :name, :acks, :ack_wait, :backoff, :max_deliver) do
-    # When the server sends a delivery again unless it is acked: its arrival
-    # plus its backoff entry when the consumer has backoff, and the
+    # When the server sends a delivery again unless it is acked. That is its
+    # arrival plus its backoff entry when the consumer has backoff, and the
     # consumer's ack_wait otherwise. Deliveries past the end of the backoff
     # list use its last entry.
     def deadline(arrival, delivered)

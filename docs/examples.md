@@ -8,8 +8,8 @@ topic. Each snippet runs against a local `nats-server`, and uses the `echo`,
 
 ## A Server Process
 
-Serves one endpoint and one subscriber until SIGINT or SIGTERM, then drains
-for up to ten seconds.
+This process serves one endpoint and one subscriber until SIGINT or SIGTERM,
+then drains for up to ten seconds.
 
 ```ruby
 config = {"url" => ENV.fetch("NATS_URL", "nats://127.0.0.1:4222"), "deployment_group" => "demo"}
@@ -33,8 +33,8 @@ runtime.stop(10) or warn "some handlers were abandoned" # drain up to 10 seconds
 
 ## A Call-Only Client Process
 
-Makes one request with metadata and a per-call timeout, handles each
-outcome, then publishes an event.
+This process makes one request with metadata and a per-call timeout, handles
+each outcome, then publishes an event.
 
 ```ruby
 client = ServiceMeshNats::Client.new({"url" => ENV.fetch("NATS_URL", "nats://127.0.0.1:4222")}, map)

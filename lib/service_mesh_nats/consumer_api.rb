@@ -10,9 +10,10 @@ module ServiceMeshNats
   # rounded down, which would lose fractional settings and make
   # ServiceMesh::DEADLINE_KEY early.
   #
-  # Errors are nats-pure's: NATS::JetStream::Error::ServiceUnavailable when
-  # JetStream does not answer, and the NATS::JetStream::Error::APIError
-  # subclass nats-pure raises for each error the server returns.
+  # The errors are nats-pure's. They are
+  # NATS::JetStream::Error::ServiceUnavailable when JetStream does not answer,
+  # and the NATS::JetStream::Error::APIError subclass nats-pure raises for each
+  # error the server returns.
   module ConsumerAPI
     API_PREFIX = "$JS.API"
     API_TIMEOUT = 5.0

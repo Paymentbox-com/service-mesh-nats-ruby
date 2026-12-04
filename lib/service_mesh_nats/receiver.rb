@@ -16,8 +16,9 @@ module ServiceMeshNats
       @subscription.target
     end
 
-    # The resolved consumer group: the Endpoint's or Subscriber's
-    # consumer_group, or the runtime's deployment group when that is empty.
+    # The Endpoint's or Subscriber's consumer_group, or the runtime's
+    # deployment group when that is empty. It is
+    # ServiceMesh::CONSUMER_GROUP_NONE when the receiver has no queue group.
     def consumer_group
       @subscription.queue || ServiceMesh::CONSUMER_GROUP_NONE
     end

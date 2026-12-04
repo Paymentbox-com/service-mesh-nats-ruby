@@ -1,6 +1,7 @@
 # Public API
 
-Every public constant and method in `ServiceMeshNats`.
+This page lists the constants and methods in `ServiceMeshNats` that
+applications use.
 
 | Name | Role |
 |---|---|
@@ -23,7 +24,3 @@ Every public constant and method in `ServiceMeshNats`.
 The reserved metadata keys, such as `Mesh-Handler-Error` and `Mesh-Deadline`,
 are constants of the `service_mesh` gem, such as
 `ServiceMesh::HANDLER_ERROR_KEY`.
-
-`ClientSettings`, `RuntimeSettings`, `JetStreamSettings`, `Config`, `Target`,
-and `Runtime::Subscription` are shared between `Client` and `Runtime`, and
-applications do not use them.
