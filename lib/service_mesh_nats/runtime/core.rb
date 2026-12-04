@@ -46,12 +46,15 @@ module ServiceMeshNats
       end
 
       # Sets ServiceMesh::DEADLINE_KEY on a request that carries
-      # ServiceMesh::TIMEOUT_KEY, to its arrival time plus the timeout. A timeout
-      # that is not a whole number of milliseconds is ignored.
+      # ServiceMesh::TIMEOUT_KEY, to its arrival time plus the timeout, minus
+      # ServiceMesh::DEADLINE_OFFSET_KEY. A timeout or offset that is not a
+      # whole number of milliseconds is ignored.
       def add_deadline(metadata, arrival)
         milliseconds = Integer(metadata[ServiceMesh::TIMEOUT_KEY].to_s, 10, exception: false)
         return if milliseconds.nil? || milliseconds.negative?
 
+        offset = Integer(metadata[ServiceMesh::DEADLINE_OFFSET_KEY].to_s, 10, exception: false)
+        milliseconds -= offset if offset && !offset.negative?
         metadata[ServiceMesh::DEADLINE_KEY] = (arrival + Rational(milliseconds, 1000)).utc.iso8601(9)
       end
 

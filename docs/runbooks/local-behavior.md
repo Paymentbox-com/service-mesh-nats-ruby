@@ -24,7 +24,8 @@ alias streams='bundle exec ruby docs/runbooks/bin/streams.rb'
 ```
 
 `serve` and `send` take the settings the library reads as repeatable
-`key=value` flags, one flag for each place a setting can live:
+`key=value` flags, one flag for each place a setting can live. Durations in
+settings are whole numbers of milliseconds, such as `request_timeout=2000`.
 
 | Flag | Sets | Program |
 |---|---|---|
@@ -45,6 +46,7 @@ These are the other flags.
 | `serve` | `--drain SECONDS` | `10` | The drain budget `stop` gets on Ctrl-C. |
 | `send` | `--n` | `1` | How many messages to send. |
 | `send` | `--payload` | `hello` | The payload. Each message appends its number. |
+| `send` | `--deadline SECONDS` | none | Passes `request` a `deadline:` this many seconds after each request starts. |
 | `send` | `--stream-info` | off | After sending, print the target's stream from `client.stream_info`. |
 
 `serve` uses the deployment group `demo` unless `--cfg deployment_group=...`
@@ -67,8 +69,7 @@ language against this one:
 - `streams add-consumer` creates a durable consumer with explicit acks and a
   60-second ack wait.
 
-Setting values stay in each library's own form. This transport reads
-durations as seconds, such as `2` or `0.5`.
+Setting values have the same form in every transport.
 
 ## Terminal 1, the Server
 
@@ -91,23 +92,57 @@ The checks below run in terminals 2 and 3, and sometimes 4 and 5. Each
 # terminal 2
 serve --kind route --subject demo.echo
 # terminal 3
-send --kind route --subject demo.echo --cfg request_timeout=2
-send --kind route --subject demo.echo --set request_timeout=0.5
+send --kind route --subject demo.echo --cfg request_timeout=2000
+send --kind route --subject demo.echo --deadline 0.5
 ```
 
 Terminal 3 prints `reply "echo: hello 1" metadata {"Served-By"=>"<pid>"}` both
 times. Terminal 2 shows what the handler received:
 
 ```
-18:40:48.928 call 1: "hello 1"
-    Mesh-Deadline: 2026-11-06T01:40:50.928125000Z
+15:26:39.747 call 1: "hello 1"
+    Mesh-Deadline: 2026-12-04T22:26:41.746990000Z
+    Mesh-Deadline-Offset: 0
     Mesh-Timeout: 2000
-18:40:49.079 call 2: "hello 1"
-    Mesh-Deadline: 2026-11-06T01:40:49.579467000Z
-    Mesh-Timeout: 500
+15:26:39.992 call 2: "hello 1"
+    Mesh-Deadline: 2026-12-04T22:26:40.491697000Z
+    Mesh-Deadline-Offset: 0
+    Mesh-Timeout: 499
 ```
 
-`Mesh-Deadline` is the request's arrival plus `Mesh-Timeout`.
+The second request's deadline comes sooner than `request_timeout`, so it sets
+`Mesh-Timeout`. `Mesh-Deadline` is the request's arrival plus `Mesh-Timeout`
+minus `Mesh-Deadline-Offset`, in UTC.
+
+### The Deadline Offset
+
+```sh
+# terminal 2
+serve --kind route --subject demo.echo
+# terminal 3
+send --kind route --subject demo.echo --cfg deadline_offset=50
+send --kind route --subject demo.echo --cfg deadline_offset=600 --deadline 0.5
+send --kind route --subject demo.echo --set request_timeout=50 --set deadline_offset=50
+send --kind route --subject demo.echo --cfg request_timeout=50 --cfg deadline_offset=50
+```
+
+The first gets a reply. Terminal 2 shows the handler's deadline 50ms earlier
+than the default `request_timeout` of 30000:
+
+```
+15:26:46.167 call 1: "hello 1"
+    Mesh-Deadline: 2026-12-04T22:27:16.117778000Z
+    Mesh-Deadline-Offset: 50
+    Mesh-Timeout: 30000
+```
+
+The other three are not sent, and terminal 2 prints nothing for them:
+
+| Command | Prints |
+|---|---|
+| `--cfg deadline_offset=600 --deadline 0.5` | `NATS::IO::Timeout: 499ms left is no more than deadline_offset=600`, because the deadline leaves no more time than the offset |
+| `--set request_timeout=50 --set deadline_offset=50` | `InvalidRequest: request_timeout=50 is no more than deadline_offset=50` |
+| `--cfg request_timeout=50 --cfg deadline_offset=50` | `Client.new: ServiceMeshNats::BadConfig: deadline_offset="50" must be less than request_timeout="50"` |
 
 ### Where request_timeout Is Read From
 
@@ -115,8 +150,8 @@ times. Terminal 2 shows what the handler received:
 # terminal 2
 serve --kind route --subject demo.slow --work 3
 # terminal 3
-send --kind route --subject demo.slow --target request_timeout=0.5
-send --kind route --subject demo.slow --target request_timeout=0.5 --set request_timeout=4
+send --kind route --subject demo.slow --target request_timeout=500
+send --kind route --subject demo.slow --target request_timeout=500 --set request_timeout=4000
 ```
 
 The first prints `NATS::IO::Timeout: nats: timeout after 505ms`, because the
@@ -140,7 +175,7 @@ send --kind route --subject demo.fail --set stream=X
 | Nothing serving | `NATS::IO::NoRespondersError` |
 | `--fail 1`, first request | `HandlerError "failing call 1 of 1 on purpose"` |
 | `--fail 1`, second request | `reply "echo: hello 2"` |
-| `--set stream=X` | `BadConfig: stream="X" applies to topic targets only` |
+| `--set stream=X` | `InvalidRequest: stream="X" applies to topic targets only` |
 
 Terminal 2 logs the failure:
 
@@ -172,28 +207,29 @@ three instances.
 Each of these exits right away with `BadConfig` and the key and value.
 
 ```sh
-send --cfg request_timeout=soon
+send --cfg request_timeout=5s
 serve --cfg concurrency=many
 serve --cfg max_deliver=0
 serve --set stream=DEMO_CREATED --set ack_policy=all
 serve --group none --set stream=DEMO_CREATED --set create_consumer=false
-serve --cfg pull_expiry=soon
+serve --cfg pull_expiry=30s
 serve --set stream=DEMO_CREATED --set ack_wait=2m
 ```
 
 They print:
 
 ```
-Client.new: ServiceMeshNats::BadConfig: request_timeout="soon" must be a positive number of seconds
+Client.new: ServiceMeshNats::BadConfig: request_timeout="5s" must be a positive whole number of milliseconds such as "5000"
 Runtime.new: ServiceMeshNats::BadConfig: concurrency="many" must be a positive integer
 Runtime.new: ServiceMeshNats::BadConfig: max_deliver="0" must be a positive integer
 Runtime.new: ServiceMeshNats::BadConfig: ack_policy="all" must be one of "double", "explicit", "none"
 Runtime.new: ServiceMeshNats::BadConfig: create_consumer="false" needs a named consumer group
-Runtime.new: ServiceMeshNats::BadConfig: pull_expiry="soon" must be a positive number of seconds
-Runtime.new: ServiceMeshNats::BadConfig: ack_wait="2m" must be a positive number of seconds
+Runtime.new: ServiceMeshNats::BadConfig: pull_expiry="30s" must be a positive whole number of milliseconds such as "5000"
+Runtime.new: ServiceMeshNats::BadConfig: ack_wait="2m" must be a positive whole number of milliseconds such as "5000"
 ```
 
-The last one shows that durations are seconds, so `2m` does not parse.
+Durations are whole numbers of milliseconds, so `5s`, `30s`, and `2m` do not
+parse.
 
 ## Streams
 
@@ -245,10 +281,10 @@ ack that never comes:
 # terminal 2
 serve --subject demo.listen
 # terminal 3
-send --subject demo.listen --set stream=NOPE --set request_timeout=1
+send --subject demo.listen --set stream=NOPE --set request_timeout=1000
 ```
 
-It prints `NATS::IO::Timeout: nats: timeout after 1005ms`.
+It prints `NATS::IO::Timeout: nats: timeout after 1006ms`.
 
 `client.stream_info` reads only the target's metadata:
 
@@ -270,7 +306,7 @@ earlier checks published.
 
 ```sh
 # terminal 2
-serve --group audit --set stream=DEMO_CREATED --set deliver_policy=new --set ack_wait=10 --fail 1
+serve --group audit --set stream=DEMO_CREATED --set deliver_policy=new --set ack_wait=10000 --fail 1
 # terminal 3
 send --set stream=DEMO_CREATED --md Mesh-Message-Id=abc
 ```
@@ -290,13 +326,14 @@ consumer audit on stream DEMO_CREATED
 ```
 
 `max_deliver: 5` comes from the runtime's default, and the 7-day
-`inactive_threshold` is the named-group default. `num_replicas: 0` means the
-consumer takes the stream's replica count. The first call fails and is
-nacked, and the message comes again right away:
+`inactive_threshold` is the named-group default. `max_ack_pending: 1000` is the
+server's default, because the runtime sends none when it is unset.
+`num_replicas: 0` means the consumer takes the stream's replica count. The
+first call fails and is nacked, and the message comes again right away:
 
 ```
-18:35:32.036 call 1: "hello 1"
-    Mesh-Deadline: 2026-11-06T01:35:42.036050000Z
+15:27:13.567 call 1: "hello 1"
+    Mesh-Deadline: 2026-12-04T22:27:23.567455000Z
     Mesh-Delivery-Attempt: 1
     Mesh-Message-Id: abc
     Mesh-Nats-Consumer: audit
@@ -304,12 +341,12 @@ nacked, and the message comes again right away:
     Mesh-Nats-Num-Pending: 0
     Mesh-Nats-Stream: DEMO_CREATED
     Mesh-Nats-Stream-Sequence: 5
-    Mesh-Nats-Timestamp: 2026-11-06T01:35:32.035631000Z
+    Mesh-Nats-Timestamp: 2026-12-04T22:27:13.567204000Z
     Nats-Expected-Stream: DEMO_CREATED
     Nats-Msg-Id: abc
 ERROR service_mesh_nats: subscriber handler failed subject=demo.created stream=DEMO_CREATED delivery_attempt=1 error=RuntimeError: failing call 1 of 1 on purpose
-18:35:32.036 call 2: "hello 1"
-    Mesh-Deadline: 2026-11-06T01:35:42.036578000Z
+15:27:13.567 call 2: "hello 1"
+    Mesh-Deadline: 2026-12-04T22:27:23.567875000Z
     Mesh-Delivery-Attempt: 2
     ...
 ```
@@ -388,7 +425,7 @@ consumer, as described under
 ```sh
 # terminal 2
 serve --group retry --set stream=DEMO_CREATED --set deliver_policy=new \
-  --set max_deliver=3 --set nak_delay=1 --fail 99
+  --set max_deliver=3 --set nak_delay=1000 --fail 99
 # terminal 3
 send --set stream=DEMO_CREATED
 ```
@@ -397,13 +434,13 @@ The message arrives three times, a second apart, and then stops with the
 final-failure error:
 
 ```
-18:36:04.142 call 1: "hello 1"
+15:27:19.115 call 1: "hello 1"
     Mesh-Delivery-Attempt: 1
-18:36:05.144 call 2: "hello 1"
+15:27:20.117 call 2: "hello 1"
     Mesh-Delivery-Attempt: 2
-18:36:06.146 call 3: "hello 1"
+15:27:21.119 call 3: "hello 1"
     Mesh-Delivery-Attempt: 3
-ERROR service_mesh_nats: message will not be delivered again subject=demo.created stream=DEMO_CREATED consumer=retry stream_sequence=19 delivery_attempt=3 max_deliver=3
+ERROR service_mesh_nats: message will not be delivered again subject=demo.created stream=DEMO_CREATED consumer=retry stream_sequence=6 delivery_attempt=3 max_deliver=3
 ```
 
 A failed handler's message is nacked, and a nack without `nak_delay` sends it
@@ -413,7 +450,7 @@ its deadline, so it shows with a handler that runs past its deadline:
 ```sh
 # terminal 2
 serve --group bo --set stream=DEMO_CREATED --set deliver_policy=new \
-  --set backoff=2,10 --set max_deliver=3 --work 30 --drain 1
+  --set backoff=2000,10000 --set max_deliver=3 --work 30 --drain 1
 # terminal 3
 send --set stream=DEMO_CREATED
 ```
@@ -425,14 +462,14 @@ earlier handlers are still running. Each `Mesh-Deadline` is its delivery's
 arrival plus its `backoff` entry:
 
 ```
-18:36:09.444 call 1: "hello 1"
-    Mesh-Deadline: 2026-11-06T01:36:11.443902000Z
+15:27:23.429 call 1: "hello 1"
+    Mesh-Deadline: 2026-12-04T22:27:25.429365000Z
     Mesh-Delivery-Attempt: 1
-18:36:11.446 call 2: "hello 1"
-    Mesh-Deadline: 2026-11-06T01:36:21.446035000Z
+15:27:25.431 call 2: "hello 1"
+    Mesh-Deadline: 2026-12-04T22:27:35.431147000Z
     Mesh-Delivery-Attempt: 2
-18:36:21.446 call 3: "hello 1"
-    Mesh-Deadline: 2026-11-06T01:36:31.446034000Z
+15:27:35.434 call 3: "hello 1"
+    Mesh-Deadline: 2026-12-04T22:27:45.434431000Z
     Mesh-Delivery-Attempt: 3
 ```
 
@@ -506,12 +543,12 @@ The message arrives through the new consumer, whose sequence starts again at
 
 ```sh
 streams add-consumer DEMO_CREATED billing demo.created
-serve --group billing --set stream=DEMO_CREATED --set create_consumer=false --set ack_wait=5
+serve --group billing --set stream=DEMO_CREATED --set create_consumer=false --set ack_wait=5000
 serve --group nobody --set stream=DEMO_CREATED --set create_consumer=false
 ```
 
 The first `serve` prints `ack_wait: 60.0s`, which is the consumer's own
-setting, because the runtime ignores `--set ack_wait=5` for a consumer it
+setting, because the runtime ignores `--set ack_wait=5000` for a consumer it
 doesn't create. Each `Mesh-Deadline` is 60 seconds after its arrival. The
 second exits with
 `start: NATS::JetStream::Error::ConsumerNotFound: consumer not found (status_code=404, err_code=10014)`.
@@ -538,7 +575,7 @@ because the server counts every message the subscriber has taken as unacked.
 ```sh
 # terminal 2
 serve --group pull1 --set stream=DEMO_CREATED --set deliver_policy=new \
-  --cfg concurrency=1 --work 60 --set ack_wait=60 --drain 1
+  --cfg concurrency=1 --work 60 --set ack_wait=60000 --drain 1
 # terminal 3
 send --set stream=DEMO_CREATED --n 20
 streams consumers DEMO_CREATED
@@ -565,14 +602,14 @@ Ctrl-C ends each 1s drain and nacks every message the subscriber held, 2 and
 limits are checked at `start`:
 
 ```sh
-serve --group pull-bad --set stream=DEMO_CREATED --set pull_expiry=0.5
-serve --group pull-bad --set stream=DEMO_CREATED --set pull_heartbeat=20
+serve --group pull-bad --set stream=DEMO_CREATED --set pull_expiry=500
+serve --group pull-bad --set stream=DEMO_CREATED --set pull_heartbeat=20000
 ```
 
 They exit with
-`start: ServiceMeshNats::BadConfig: pull_expiry=0.5 must be at least 1 second`
+`start: ServiceMeshNats::BadConfig: pull_expiry=500 must be at least 1000`
 and
-`start: ServiceMeshNats::BadConfig: pull_heartbeat=20.0 must be no more than half of pull_expiry=30.0`.
+`start: ServiceMeshNats::BadConfig: pull_heartbeat=20000 must be no more than half of pull_expiry=30000`.
 
 ### A Missing Consumer
 

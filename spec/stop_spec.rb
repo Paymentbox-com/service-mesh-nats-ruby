@@ -48,7 +48,7 @@ RSpec.describe ServiceMeshNats::Runtime, "stop", :nats do
       release.pop
     end
     runtime = start_runtime(subscribers: [ServiceMesh::Subscriber.new(target: target, consumer_group: "audit",
-      handler: handler, metadata: {"ack_wait" => "30"})])
+      handler: handler, metadata: {"ack_wait" => "30000"})])
     admin.publish(ServiceMesh::Message.new(target: target, payload: "slow",
       metadata: {ServiceMesh::MESSAGE_ID_KEY => "m-1"}))
     started.pop(timeout: 3)
@@ -101,7 +101,7 @@ RSpec.describe ServiceMeshNats::Runtime, "stop", :nats do
       finished << true
     end
     runtime = start_runtime(subscribers: [ServiceMesh::Subscriber.new(target: target, consumer_group: "audit",
-      handler: handler, metadata: {"ack_wait" => "30"})])
+      handler: handler, metadata: {"ack_wait" => "30000"})])
     publish(target, "x")
     started.pop(timeout: 3)
 
@@ -145,7 +145,7 @@ RSpec.describe ServiceMeshNats::Runtime, "stop", :nats do
     # Two core requests take both permits, so the pull loop waits for a
     # permit with one message and holds the other in its queue.
     threads = 2.times.map do
-      Thread.new { admin.request(ServiceMesh::Message.new(target: echo), "request_timeout" => "3") rescue nil } # rubocop:disable Style/RescueModifier
+      Thread.new { admin.request(ServiceMesh::Message.new(target: echo), {"request_timeout" => "3000"}) rescue nil } # rubocop:disable Style/RescueModifier
     end
     2.times { busy.pop(timeout: 3) }
     publish(target, "first")
@@ -163,7 +163,7 @@ RSpec.describe ServiceMeshNats::Runtime, "stop", :nats do
   it "stops a subscriber whose consumer is missing without waiting for its next log line" do
     target = stream_target("GONE")
     runtime = start_runtime(subscribers: [ServiceMesh::Subscriber.new(target: target, consumer_group: "audit",
-      metadata: {"pull_expiry" => "2", "pull_heartbeat" => "0.5"}, handler: ->(_) {})])
+      metadata: {"pull_expiry" => "2000", "pull_heartbeat" => "500"}, handler: ->(_) {})])
     sleep 0.5
     admin.jetstream.delete_consumer("GONE", "audit")
     deadline = monotonic + 5
@@ -185,7 +185,7 @@ RSpec.describe ServiceMeshNats::Runtime, "stop", :nats do
     replies = Queue.new
     threads = 3.times.map do |index|
       Thread.new do
-        replies << admin.request(ServiceMesh::Message.new(target: echo, payload: index.to_s), "request_timeout" => "5").payload
+        replies << admin.request(ServiceMesh::Message.new(target: echo, payload: index.to_s), {"request_timeout" => "5000"}).payload
       rescue => error
         replies << error
       end

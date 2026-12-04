@@ -102,13 +102,15 @@ module ServiceMeshNats
     # Raises BadConfig unless the pull settings are within nats.go's limits.
     # The runtime calls it at start, where nats.go checks them.
     def check_pull_limits!
-      raise BadConfig, "#{PULL_EXPIRY_KEY}=#{pull_expiry} must be at least 1 second" if pull_expiry < 1
+      expiry = (pull_expiry * 1000).to_i
+      heartbeat = (pull_heartbeat * 1000).to_i
+      raise BadConfig, "#{PULL_EXPIRY_KEY}=#{expiry} must be at least 1000" if pull_expiry < 1
       unless pull_heartbeat.between?(0.5, 30)
-        raise BadConfig, "#{PULL_HEARTBEAT_KEY}=#{pull_heartbeat} must be from 0.5 to 30 seconds"
+        raise BadConfig, "#{PULL_HEARTBEAT_KEY}=#{heartbeat} must be from 500 to 30000"
       end
       return if pull_heartbeat <= pull_expiry / 2
 
-      raise BadConfig, "#{PULL_HEARTBEAT_KEY}=#{pull_heartbeat} must be no more than half of #{PULL_EXPIRY_KEY}=#{pull_expiry}"
+      raise BadConfig, "#{PULL_HEARTBEAT_KEY}=#{heartbeat} must be no more than half of #{PULL_EXPIRY_KEY}=#{expiry}"
     end
   end
 end

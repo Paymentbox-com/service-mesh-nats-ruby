@@ -67,7 +67,7 @@ RSpec.describe ServiceMeshNats::Client, "JetStream publish", :nats do
     raw.flush
 
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    expect { client.publish(ServiceMesh::Message.new(target: topic("js", "unacked")), "stream" => "S", "request_timeout" => "0.3") }
+    expect { client.publish(ServiceMesh::Message.new(target: topic("js", "unacked")), "stream" => "S", "request_timeout" => "300") }
       .to raise_error(NATS::Timeout)
     expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be_between(0.25, 1)
   end

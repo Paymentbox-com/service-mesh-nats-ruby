@@ -365,7 +365,7 @@ module ServiceMeshNats
     def missed_heartbeats
       return unless @connection.connected?
 
-      reason = "no message or heartbeat for #{2 * @settings.pull_heartbeat} seconds"
+      reason = "no message or heartbeat for #{(2 * @settings.pull_heartbeat * 1000).to_i}ms"
       return replace_consumer(reason) if @settings.ordered?
 
       consume_error(reason)

@@ -97,7 +97,7 @@ RSpec.describe ServiceMeshNats::Runtime, "construction", :nats do
     end
 
     it "rejects a backoff with as many entries as max_deliver" do
-      expect { build_subscriber({"stream" => "S", "backoff" => "1,2,3", "max_deliver" => "3"}) }
+      expect { build_subscriber({"stream" => "S", "backoff" => "1000,2000,3000", "max_deliver" => "3"}) }
         .to raise_error(ServiceMeshNats::BadConfig, /max_deliver=3 must exceed the 3 entries of backoff/)
     end
 
@@ -146,15 +146,15 @@ RSpec.describe ServiceMeshNats::Runtime, "construction", :nats do
         "stream" => "S",
         "create_consumer" => "false",
         "ack_policy" => "explicit",
-        "ack_wait" => "2.5",
+        "ack_wait" => "2500",
         "max_deliver" => "4",
-        "backoff" => "1, 2, 3",
-        "nak_delay" => "0.5",
+        "backoff" => "1000, 2000, 3000",
+        "nak_delay" => "500",
         "max_ack_pending" => "10",
         "deliver_policy" => "new",
-        "consumer_inactive_threshold" => "60",
-        "pull_expiry" => "20",
-        "pull_heartbeat" => "2.5"
+        "consumer_inactive_threshold" => "60000",
+        "pull_expiry" => "20000",
+        "pull_heartbeat" => "2500"
       }
       expect(build_subscriber(metadata, consumer_group: "audit")).to be_a(described_class)
     end

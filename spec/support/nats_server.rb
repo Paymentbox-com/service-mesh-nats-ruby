@@ -156,7 +156,7 @@ module NatsServerHelper
   # publish that never gets an answer fails quickly. +extra+ is merged over
   # it.
   def nats_config(extra = {})
-    {"url" => nats_server_url, "request_timeout" => "2"}.merge(extra)
+    {"url" => nats_server_url, "request_timeout" => "2000"}.merge(extra)
   end
 
   def freeze_nats_server(seconds)

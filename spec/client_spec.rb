@@ -6,7 +6,7 @@ RSpec.describe ServiceMeshNats::Client do
   let(:map) { ServiceMesh::ServiceMap.new }
 
   it "surfaces a connect failure from new" do
-    expect { described_class.new({"url" => "nats://127.0.0.1:1", "connect_timeout" => "0.2"}, map) }
+    expect { described_class.new({"url" => "nats://127.0.0.1:1", "connect_timeout" => "200"}, map) }
       .to raise_error(Errno::ECONNREFUSED)
   end
 
@@ -26,6 +26,13 @@ RSpec.describe ServiceMeshNats::Client do
     end
 
     after { (@runtimes || []).each { |runtime| runtime.stop(3) } }
+
+    it "connects when the first of two servers in url is not listening" do
+      fallback = described_class.new(config.merge("url" => "nats://127.0.0.1:1,#{nats_server_url}"), map)
+      expect(fallback.connection).to be_connected
+    ensure
+      fallback&.close
+    end
 
     it "keeps the service map" do
       service_map = ServiceMesh::ServiceMap.new(targets: [echo])
@@ -59,19 +66,31 @@ RSpec.describe ServiceMeshNats::Client do
     end
 
     it "rejects a bad per-call timeout" do
-      expect { client.request(ServiceMesh::Message.new(target: echo), "request_timeout" => "later") }
+      expect { client.request(ServiceMesh::Message.new(target: echo), {"request_timeout" => "later"}) }
         .to raise_error(ServiceMeshNats::BadConfig)
     end
 
     it "rejects a request whose target sets stream" do
       streamed = echo.with(metadata: {"stream" => "S"})
       expect { client.request(ServiceMesh::Message.new(target: streamed)) }
-        .to raise_error(ServiceMeshNats::BadConfig, /stream/)
+        .to raise_error(ServiceMeshNats::InvalidRequest, /stream/)
+    end
+
+    it "rejects a request whose request_timeout is no more than its deadline_offset" do
+      %w[50 40].each do |timeout|
+        expect { client.request(ServiceMesh::Message.new(target: echo), {"request_timeout" => timeout, "deadline_offset" => "50"}) }
+          .to raise_error(ServiceMeshNats::InvalidRequest, /request_timeout=#{timeout} is no more than deadline_offset=50/)
+      end
+    end
+
+    it "rejects a bad per-call deadline_offset" do
+      expect { client.request(ServiceMesh::Message.new(target: echo), {"deadline_offset" => "-1"}) }
+        .to raise_error(ServiceMeshNats::BadConfig)
     end
 
     it "rejects a request whose options set stream" do
-      expect { client.request(ServiceMesh::Message.new(target: echo), "stream" => "S") }
-        .to raise_error(ServiceMeshNats::BadConfig, /stream/)
+      expect { client.request(ServiceMesh::Message.new(target: echo), {"stream" => "S"}) }
+        .to raise_error(ServiceMeshNats::InvalidRequest, /stream/)
     end
 
     it "raises Closed on request after close" do
@@ -109,12 +128,12 @@ RSpec.describe ServiceMeshNats::Client do
         sleep 3
         message
       })])
-      slow_client = described_class.new(config.merge("request_timeout" => "0.1"), map)
+      slow_client = described_class.new(config.merge("request_timeout" => "100"), map)
 
       expect { slow_client.request(ServiceMesh::Message.new(target: echo)) }.to raise_error(NATS::Timeout)
 
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      expect { slow_client.request(ServiceMesh::Message.new(target: echo), "request_timeout" => "0.3") }.to raise_error(NATS::Timeout)
+      expect { slow_client.request(ServiceMesh::Message.new(target: echo), {"request_timeout" => "300"}) }.to raise_error(NATS::Timeout)
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be >= 0.25
     ensure
       slow_client&.close
@@ -125,7 +144,7 @@ RSpec.describe ServiceMeshNats::Client do
         sleep 3
         message
       })])
-      quick = echo.with(metadata: {"request_timeout" => "0.1"})
+      quick = echo.with(metadata: {"request_timeout" => "100"})
 
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       expect { client.request(ServiceMesh::Message.new(target: quick)) }.to raise_error(NATS::Timeout)
@@ -137,10 +156,10 @@ RSpec.describe ServiceMeshNats::Client do
         sleep 3
         message
       })])
-      quick = echo.with(metadata: {"request_timeout" => "0.1"})
+      quick = echo.with(metadata: {"request_timeout" => "100"})
 
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      expect { client.request(ServiceMesh::Message.new(target: quick), "request_timeout" => "0.5") }.to raise_error(NATS::Timeout)
+      expect { client.request(ServiceMesh::Message.new(target: quick), {"request_timeout" => "500"}) }.to raise_error(NATS::Timeout)
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be >= 0.45
     end
   end

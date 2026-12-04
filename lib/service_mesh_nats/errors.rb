@@ -7,6 +7,10 @@ module ServiceMeshNats
 
   class BadConfig < Error; end
 
+  # Raised by Client#request when the request's settings do not allow it to
+  # be sent.
+  class InvalidRequest < Error; end
+
   class Closed < Error
     def initialize(msg = "client has been closed") = super
   end

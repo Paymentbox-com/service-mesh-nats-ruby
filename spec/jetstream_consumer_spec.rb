@@ -42,7 +42,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consumers", :nats do
   it "creates a named group's consumer under the group's name with the subscriber's settings" do
     js.add_stream(name: "NAMED", subjects: ["cons.named"])
 
-    start(topic("cons", "named"), {"stream" => "NAMED", "ack_wait" => "7", "max_deliver" => "3"}, consumer_group: "audit")
+    start(topic("cons", "named"), {"stream" => "NAMED", "ack_wait" => "7000", "max_deliver" => "3"}, consumer_group: "audit")
 
     consumer = js.consumer_info("NAMED", "audit").config
     expect([consumer.filter_subject, consumer.ack_wait, consumer.max_deliver]).to eq(["cons.named", 7, 3])
@@ -50,9 +50,9 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consumers", :nats do
 
   it "updates a named group's consumer when a later start changes its settings" do
     js.add_stream(name: "UPDATED", subjects: ["cons.updated"])
-    start(topic("cons", "updated"), {"stream" => "UPDATED", "ack_wait" => "7"}, consumer_group: "audit").stop(1)
+    start(topic("cons", "updated"), {"stream" => "UPDATED", "ack_wait" => "7000"}, consumer_group: "audit").stop(1)
 
-    start(topic("cons", "updated"), {"stream" => "UPDATED", "ack_wait" => "9"}, consumer_group: "audit")
+    start(topic("cons", "updated"), {"stream" => "UPDATED", "ack_wait" => "9000"}, consumer_group: "audit")
 
     expect(js.consumer_info("UPDATED", "audit").config.ack_wait).to eq(9)
   end
@@ -70,7 +70,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consumers", :nats do
     js.add_stream(name: "EXTERNAL", subjects: ["cons.external"])
     js.add_consumer("EXTERNAL", durable_name: "audit", filter_subject: "cons.external", ack_wait: 11)
 
-    start(topic("cons", "external"), {"stream" => "EXTERNAL", "create_consumer" => "false", "ack_wait" => "3"}, consumer_group: "audit")
+    start(topic("cons", "external"), {"stream" => "EXTERNAL", "create_consumer" => "false", "ack_wait" => "3000"}, consumer_group: "audit")
 
     expect(js.consumer_info("EXTERNAL", "audit").config.ack_wait).to eq(11)
   end
@@ -107,30 +107,30 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consumers", :nats do
     expect(js.consumer_info("CONFIGURED", "audit").config.max_deliver).to eq(8)
   end
 
-  it "fails start when pull_expiry is under 1 second" do
-    runtime = build(topic("cons", "limits"), {"stream" => "LIMITS", "pull_expiry" => "0.9"}, consumer_group: "audit")
-    expect { runtime.start }.to raise_error(ServiceMeshNats::BadConfig, /pull_expiry=0.9 must be at least 1 second/)
+  it "fails start when pull_expiry is under 1000" do
+    runtime = build(topic("cons", "limits"), {"stream" => "LIMITS", "pull_expiry" => "900"}, consumer_group: "audit")
+    expect { runtime.start }.to raise_error(ServiceMeshNats::BadConfig, /pull_expiry=900 must be at least 1000/)
   end
 
-  it "fails start when pull_heartbeat is under 0.5 seconds" do
-    runtime = build(topic("cons", "limits"), {"stream" => "LIMITS", "pull_heartbeat" => "0.4"}, consumer_group: "audit")
-    expect { runtime.start }.to raise_error(ServiceMeshNats::BadConfig, /pull_heartbeat=0.4 must be from 0.5 to 30 seconds/)
+  it "fails start when pull_heartbeat is under 500" do
+    runtime = build(topic("cons", "limits"), {"stream" => "LIMITS", "pull_heartbeat" => "400"}, consumer_group: "audit")
+    expect { runtime.start }.to raise_error(ServiceMeshNats::BadConfig, /pull_heartbeat=400 must be from 500 to 30000/)
   end
 
-  it "fails start when pull_heartbeat is over 30 seconds" do
-    runtime = build(topic("cons", "limits"), {"stream" => "LIMITS", "pull_expiry" => "120", "pull_heartbeat" => "31"}, consumer_group: "audit")
-    expect { runtime.start }.to raise_error(ServiceMeshNats::BadConfig, /pull_heartbeat=31.0 must be from 0.5 to 30 seconds/)
+  it "fails start when pull_heartbeat is over 30000" do
+    runtime = build(topic("cons", "limits"), {"stream" => "LIMITS", "pull_expiry" => "120000", "pull_heartbeat" => "31000"}, consumer_group: "audit")
+    expect { runtime.start }.to raise_error(ServiceMeshNats::BadConfig, /pull_heartbeat=31000 must be from 500 to 30000/)
   end
 
   it "fails start when pull_heartbeat is over half of pull_expiry" do
-    runtime = build(topic("cons", "limits"), {"stream" => "LIMITS", "pull_expiry" => "10", "pull_heartbeat" => "5.5"}, consumer_group: "audit")
-    expect { runtime.start }.to raise_error(ServiceMeshNats::BadConfig, /pull_heartbeat=5.5 must be no more than half of pull_expiry=10.0/)
+    runtime = build(topic("cons", "limits"), {"stream" => "LIMITS", "pull_expiry" => "10000", "pull_heartbeat" => "5500"}, consumer_group: "audit")
+    expect { runtime.start }.to raise_error(ServiceMeshNats::BadConfig, /pull_heartbeat=5500 must be no more than half of pull_expiry=10000/)
   end
 
-  it "fails start when the runtime config's pull_expiry is under 1 second" do
+  it "fails start when the runtime config's pull_expiry is under 1000" do
     runtime = build(topic("cons", "limits"), {"stream" => "LIMITS"}, consumer_group: "audit",
-      runtime_config: config.merge("pull_expiry" => "0.5"))
-    expect { runtime.start }.to raise_error(ServiceMeshNats::BadConfig, /pull_expiry=0.5 must be at least 1 second/)
+      runtime_config: config.merge("pull_expiry" => "500"))
+    expect { runtime.start }.to raise_error(ServiceMeshNats::BadConfig, /pull_expiry=500 must be at least 1000/)
   end
 
   it "gives an ordered consumer a 5 minute inactive threshold" do

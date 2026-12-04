@@ -33,8 +33,8 @@ runtime.stop(10) or warn "some handlers were abandoned" # drain up to 10 seconds
 
 ## A Call-Only Client Process
 
-This process makes one request with metadata and a per-call timeout, handles
-each outcome, then publishes an event.
+This process makes one request with metadata, a per-call timeout, and a
+deadline offset, handles each outcome, then publishes an event.
 
 ```ruby
 client = ServiceMeshNats::Client.new({"url" => ENV.fetch("NATS_URL", "nats://127.0.0.1:4222")}, map)
@@ -42,12 +42,13 @@ client = ServiceMeshNats::Client.new({"url" => ENV.fetch("NATS_URL", "nats://127
 begin
   reply = client.request(
     ServiceMesh::Message.new(target: echo, metadata: {"Request-Id" => "1"}, payload: "hello"),
-    {"request_timeout" => "2"}
+    {"request_timeout" => "2000", "deadline_offset" => "50"}
   )
   puts "#{reply.payload} #{reply.metadata}"
 rescue ServiceMesh::KindMismatch          # a topic target given to request
 rescue NATS::IO::NoRespondersError        # nothing serves demo.echo
 rescue NATS::Timeout                      # no reply within request_timeout
+rescue ServiceMeshNats::InvalidRequest    # request_timeout no more than deadline_offset
 rescue ServiceMeshNats::Closed            # client.close has run
 rescue ServiceMeshNats::HandlerError => e # the handler failed: e.text
 end
