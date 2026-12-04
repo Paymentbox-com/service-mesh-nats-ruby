@@ -6,6 +6,10 @@ behavior to each transport, such as how a `Target` becomes an address, what
 configuration it reads, and how delivery and failures work. This page describes
 what this transport does in each of those places.
 
+This transport follows the [Service Mesh NATS API
+Specification](https://github.com/Paymentbox-com/service-mesh-nats-api), which
+defines the behavior every NATS transport shares.
+
 ## Targets
 
 A target's segments join with `.` into a NATS subject. A segment must be
@@ -21,18 +25,21 @@ both.
 
 | Key | Read by | Default | Meaning | Sent over the connection |
 |---|---|---|---|---|
-| `url` | `Client.new` | `nats://127.0.0.1:4222` | The server URL. An empty value takes the default. | No. It is where the client connects. |
+| `url` | `Client.new` | `nats://127.0.0.1:4222` | The server URL, or a comma-separated list of them. An empty value takes the default. | No. It is where the client connects. |
 | `name` | `Client.new` | none | The connection name reported to the server. | Yes, to the server, when the client connects. |
-| `connect_timeout` | `Client.new` | `5` | The bound on the initial connection, in seconds. | No. |
-| `request_timeout` | `Client.new` | `30` | How long `request` waits for a reply, and `publish` for a JetStream ack, in seconds. It is also read from per-call options and target metadata. | On `request`, yes, to the serving process, as the `Mesh-Timeout` header in whole milliseconds. On a JetStream `publish`, no. |
+| `connect_timeout` | `Client.new` | `5000` | How long the initial connection may take. | No. |
+| `request_timeout` | `Client.new` | `30000` | How long `request` waits for a reply, and `publish` for a JetStream ack. It is also read from per-call options and target metadata. | On `request`, yes, to the serving process, as the time left in the `Mesh-Timeout` header. On a JetStream `publish`, no. |
+| `deadline_offset` | `Client.new` | `0` | How much earlier than the caller's deadline the handler's deadline falls, as described under [The Deadline Offset](#the-deadline-offset). It must be less than `request_timeout`. It is also read from per-call options and target metadata. | Yes, on each request, as the `Mesh-Deadline-Offset` header. |
 | `deployment_group` | `Runtime.new` | required | The consumer group that endpoints and subscribers join. | Yes, to the server, as the queue group of each subscription, or as the consumer name of a JetStream subscriber. |
 | `concurrency` | `Runtime.new` | processor count | The most handlers that run at once, across every endpoint and subscriber. | It sizes each JetStream pull request. Otherwise no. |
 | `max_deliver` | `Runtime.new` | `5` | The default `max_deliver` of JetStream subscribers. | Yes, to the server, in the settings of each consumer the runtime creates. |
-| `pull_expiry` | `Runtime.new` | `30` | The default `pull_expiry` of JetStream subscribers, in seconds. | Yes, to the server, in each pull request. |
-| `pull_heartbeat` | `Runtime.new` | half of `pull_expiry`, up to `30` | The default `pull_heartbeat` of JetStream subscribers, in seconds. | Yes, to the server, in each pull request. |
+| `pull_expiry` | `Runtime.new` | `30000` | The default `pull_expiry` of JetStream subscribers. | Yes, to the server, in each pull request. |
+| `pull_heartbeat` | `Runtime.new` | half of `pull_expiry`, up to `30000` | The default `pull_heartbeat` of JetStream subscribers. | Yes, to the server, in each pull request. |
 
-Durations are seconds, whole or fractional, such as `"5"` or `"0.25"`. A value
-that does not parse raises `BadConfig`. A `Logger` is passed to `Runtime.new`
+Every duration is a whole number of milliseconds with no unit, such as
+`"250"`, and is more than 0. `deadline_offset` may also be `"0"`. A value that
+does not parse raises `BadConfig`, and so does a `deadline_offset` that is not
+less than `request_timeout`. A `Logger` is passed to `Runtime.new`
 as the `logger:` keyword, and defaults to standard error. `Client.new` takes
 the same keyword with no default.
 
@@ -52,7 +59,12 @@ these that has it:
 
 A setting is read only where it applies. `request` and `publish` read the
 per-call options and the target, and a runtime reads an endpoint's or
-subscriber's metadata and its target.
+subscriber's metadata and its target. `request` reads `request_timeout`,
+`deadline_offset`, and `stream`, and `publish` reads `request_timeout` and
+`stream`.
+
+`stream` on an endpoint raises `BadConfig` from `Runtime.new`, and on a
+request raises `InvalidRequest` from `request`.
 
 ## Metadata
 
@@ -61,8 +73,9 @@ reserved:
 
 | Key | Set by | Meaning |
 |---|---|---|
-| `Mesh-Timeout` | `request` | The request timeout, in whole milliseconds. |
-| `Mesh-Deadline` | The runtime | When the handler's time is up, in RFC 3339 with nanoseconds, in UTC. An endpoint gets it from `Mesh-Timeout` and the time the request arrived. A JetStream subscriber gets it from its consumer's ack deadline. |
+| `Mesh-Timeout` | `request` | The time left before the request's deadline, in whole milliseconds. |
+| `Mesh-Deadline-Offset` | `request` | The request's `deadline_offset`, in whole milliseconds. |
+| `Mesh-Deadline` | The runtime | When the handler's time is up, in RFC 3339 with nine fractional digits, in UTC. An endpoint gets it from the time the request arrived plus `Mesh-Timeout`, minus `Mesh-Deadline-Offset` when it parses. A JetStream subscriber gets it from its consumer's ack deadline. |
 | `Mesh-Message-Id` | The caller | The message's ID. It and `Nats-Msg-Id` are one field. On a message sent, `Mesh-Message-Id` wins and also sets `Nats-Msg-Id`. On a message received, `Nats-Msg-Id` wins and also sets `Mesh-Message-Id`. |
 | `Mesh-Delivery-Attempt` | The runtime | Which delivery of a JetStream message this is, starting at 1. |
 | `Mesh-Handler-Error` | The runtime | The error message of an endpoint handler that failed, on its reply. |
@@ -102,8 +115,70 @@ also nacked, as described under [Handler Results](jetstream.md#handler-results).
 
 ## Timeouts
 
-`request` raises `NATS::Timeout` when no reply arrives within the request
-timeout, and `NATS::IO::NoRespondersError` when nothing serves the target.
+`request` raises `NATS::Timeout` when no reply arrives before the request's
+deadline, and `NATS::IO::NoRespondersError` when nothing serves the target.
+The deadline is `request_timeout` from the call, or the `deadline:` keyword
+argument, a `Time`, when that comes first.
+
+### The Deadline Offset
+
+`deadline_offset` makes the handler's deadline earlier than the time the
+caller stops waiting. It covers the time the request and its reply spend in
+transport. The request carries it as `Mesh-Deadline-Offset`, and the runtime
+that serves the request subtracts it from `Mesh-Deadline`.
+
+A request whose time left is no more than its `deadline_offset` is not sent,
+as described under [Requests Without Enough
+Time](https://github.com/Paymentbox-com/service-mesh-nats-api/blob/main/docs/settings.md#requests-without-enough-time)
+in the specification, which gives the reason and the cases where it happens.
+
+- When the request's own `request_timeout` is no more than its
+  `deadline_offset`, `request` raises `InvalidRequest`.
+- When `deadline:` leaves no more time than `deadline_offset`, or has passed,
+  `request` raises `NATS::Timeout`.
+
+`request` checks this with `ServiceMesh::Message#expired?` on the message it
+is about to send.
+
+### Passing a Deadline On
+
+`deadline:` is how a request shares a deadline with the work around it. A
+handler that makes its own request passes its message's `Mesh-Deadline`, so
+the request ends no later than the handler's own time:
+
+```ruby
+lookup = ServiceMesh::Target.new(segments: %w[accounts lookup], kind: :route)
+
+handler = lambda do |message|
+  return ServiceMesh::Message.new(target: message.target) if message.expired?
+
+  account = client.request(ServiceMesh::Message.new(target: lookup, payload: message.payload),
+    deadline: message.deadline)
+  ServiceMesh::Message.new(target: message.target, payload: account.payload)
+end
+```
+
+Two calls can share one time budget, so the second gets only what the first
+left:
+
+```ruby
+deadline = Time.now + 2
+user = client.request(ServiceMesh::Message.new(target: users, payload: id), deadline: deadline)
+orders = client.request(ServiceMesh::Message.new(target: orders_target, payload: id), deadline: deadline)
+```
+
+Retries under one deadline each get less time than the one before, and stop
+with `NATS::Timeout` once too little is left:
+
+```ruby
+deadline = Time.now + 5
+begin
+  reply = client.request(message, deadline: deadline)
+rescue NATS::IO::NoRespondersError
+  sleep 0.2
+  retry
+end
+```
 
 ## Concurrency
 
@@ -212,7 +287,8 @@ These are the errors this gem defines, all under `ServiceMeshNats::Error`.
 
 | Error | Raised when |
 |---|---|
-| `BadConfig` | A configuration value, setting, or per-call option does not parse, `stream` is set on an endpoint or a request, or a pull setting is outside its limits at `start`. |
+| `BadConfig` | A configuration value, setting, or per-call option does not parse, `deadline_offset` is not less than `request_timeout` in the client's config, `stream` is set on an endpoint, or a pull setting is outside its limits at `start`. |
+| `InvalidRequest` | A request's settings do not allow it to be sent: `stream` is set, or `request_timeout` is no more than `deadline_offset`. |
 | `Closed` | `request`, `publish`, `connection`, `jetstream`, or `stream_info` is called on a client after `close`, which for a runtime's client is after `stop`, or `start` is called on a runtime whose client is closed. |
 | `AlreadyStarted` | `start` is called on a running runtime. |
 | `Stopped` | `start` is called on a runtime after `stop`. |

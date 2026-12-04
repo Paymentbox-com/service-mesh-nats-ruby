@@ -75,26 +75,48 @@ module ServiceMeshNats
     # Sends +message+ to a route target and returns the reply.
     #
     # Settings are read from +options+, then the target's metadata, then the
-    # client's config. REQUEST_TIMEOUT_KEY bounds the call. STREAM_KEY raises
-    # BadConfig. Expiry raises NATS::Timeout, and no receiver raises
+    # client's config. The request's deadline is REQUEST_TIMEOUT_KEY from
+    # now, or +deadline+, a Time, when that comes first. STREAM_KEY, or a
+    # REQUEST_TIMEOUT_KEY no more than DEADLINE_OFFSET_KEY, raises
+    # InvalidRequest. Expiry raises NATS::Timeout, and no receiver raises
     # NATS::IO::NoRespondersError.
     #
-    # The request carries ServiceMesh::TIMEOUT_KEY, set to the request timeout
-    # in whole milliseconds. ServiceMesh::MESSAGE_ID_KEY is copied to
+    # A request whose time left is no more than DEADLINE_OFFSET_KEY, because
+    # +deadline+ leaves too little, raises NATS::Timeout without being sent,
+    # because its handler's deadline would fall before the request reached
+    # it. This happens when a handler passes its own deadline down a chain of
+    # requests, after work done before the call, and across retries under one
+    # deadline.
+    #
+    # The request carries ServiceMesh::TIMEOUT_KEY, set to the time left in
+    # whole milliseconds, and ServiceMesh::DEADLINE_OFFSET_KEY, set to
+    # DEADLINE_OFFSET_KEY. ServiceMesh::MESSAGE_ID_KEY is copied to
     # Nats-Msg-Id.
-    def request(message, options = {})
+    def request(message, options = {}, deadline: nil)
       Target.check_kind!(message.target, :route, "request")
       subject = Target.subject(message.target)
       settings = Target.merge_settings(message.target, options)
       unless settings[STREAM_KEY].to_s.empty?
-        raise BadConfig, "#{STREAM_KEY}=#{settings[STREAM_KEY].inspect} applies to topic targets only"
+        raise InvalidRequest, "#{STREAM_KEY}=#{settings[STREAM_KEY].inspect} applies to topic targets only"
       end
       timeout = Config.duration(settings, REQUEST_TIMEOUT_KEY, @settings.request_timeout)
+      offset = Config.offset(settings, DEADLINE_OFFSET_KEY, @settings.deadline_offset)
+      if timeout <= offset
+        raise InvalidRequest, "#{REQUEST_TIMEOUT_KEY}=#{ms(timeout)} is no more than #{DEADLINE_OFFSET_KEY}=#{ms(offset)}"
+      end
       nats_connection = connection
 
-      msg = nats_msg(subject, message)
-      msg.header = (msg.header || {}).merge(ServiceMesh::TIMEOUT_KEY => (timeout * 1000).floor.to_s)
-      reply = nats_connection.request_msg(msg, timeout: timeout)
+      wait = timeout
+      wait = (deadline - Time.now).clamp(0, timeout) if deadline
+      outgoing = message.with(metadata: message.metadata.merge(
+        ServiceMesh::TIMEOUT_KEY => ms(wait).to_s,
+        ServiceMesh::DEADLINE_OFFSET_KEY => ms(offset).to_s
+      ))
+      if outgoing.expired?
+        raise NATS::Timeout, "#{ms(wait)}ms left is no more than #{DEADLINE_OFFSET_KEY}=#{ms(offset)}"
+      end
+
+      reply = nats_connection.request_msg(nats_msg(subject, outgoing), timeout: wait)
       header = reply.header || {}
       raise HandlerError.new(header[ServiceMesh::HANDLER_ERROR_KEY].to_s) if header.key?(ServiceMesh::HANDLER_ERROR_KEY)
 
@@ -129,6 +151,11 @@ module ServiceMeshNats
     end
 
     private
+
+    # +seconds+ in whole milliseconds, rounded down.
+    def ms(seconds)
+      (seconds * 1000).floor
+    end
 
     # The NATS message for +message+, with its metadata as the header.
     def nats_msg(subject, message)

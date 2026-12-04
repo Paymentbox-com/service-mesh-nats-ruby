@@ -111,7 +111,7 @@ RSpec.describe "accessors", :nats do
       client.jetstream.add_stream(name: "REPLACED", subjects: ["access.replaced"])
       target = topic("replaced", stream: "REPLACED")
       runtime = start_runtime(subscribers: [ServiceMesh::Subscriber.new(target: target, consumer_group: "none",
-        metadata: {"ack_policy" => "none", "pull_expiry" => "2", "pull_heartbeat" => "0.5"}, handler: ->(_) {})])
+        metadata: {"ack_policy" => "none", "pull_expiry" => "2000", "pull_heartbeat" => "500"}, handler: ->(_) {})])
       receiver = runtime.receiver(target)
       old_name = receiver.consumer_info.name
 

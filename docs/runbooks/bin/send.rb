@@ -10,7 +10,7 @@ require_relative "../../../lib/service_mesh_nats"
 
 $stdout.sync = true
 
-options = {kind: "topic", subject: "demo.created", n: 1, payload: "hello", stream_info: false,
+options = {kind: "topic", subject: "demo.created", n: 1, payload: "hello", deadline: nil, stream_info: false,
            cfg: {}, target: {}, set: {}, md: {}}
 pair = ->(text) { text.split("=", 2).then { |key, value| [key, value.to_s] } }
 OptionParser.new do |parser|
@@ -18,6 +18,7 @@ OptionParser.new do |parser|
   parser.on("--subject SUBJECT", "the target's subject") { options[:subject] = _1 }
   parser.on("--n N", Integer, "how many messages to send") { options[:n] = _1 }
   parser.on("--payload PAYLOAD", "the payload, to which each message appends its number") { options[:payload] = _1 }
+  parser.on("--deadline SECONDS", Float, "a deadline this many seconds after each request starts") { options[:deadline] = _1 }
   parser.on("--stream-info", "after sending, print the target's stream from client.stream_info") { options[:stream_info] = true }
   parser.on("--cfg KEY=VALUE", "a key of the config given to Client.new") { options[:cfg].store(*pair.call(_1)) }
   parser.on("--target KEY=VALUE", "a key of the target's metadata") { options[:target].store(*pair.call(_1)) }
@@ -38,6 +39,7 @@ describe = lambda do |error|
   case error
   when ServiceMeshNats::HandlerError then "HandlerError #{error.text.inspect}"
   when ServiceMeshNats::BadConfig then "BadConfig: #{error.message}"
+  when ServiceMeshNats::InvalidRequest then "InvalidRequest: #{error.message}"
   else "#{error.class}: #{error.message}"
   end
 end
@@ -47,7 +49,8 @@ milliseconds = ->(started) { "#{((Process.clock_gettime(Process::CLOCK_MONOTONIC
   message = ServiceMesh::Message.new(target: target, metadata: options[:md], payload: "#{options[:payload]} #{number}")
   started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
   if options[:kind] == "route"
-    reply = client.request(message, options[:set])
+    deadline = Time.now + options[:deadline] if options[:deadline]
+    reply = client.request(message, options[:set], deadline: deadline)
     puts "request #{number}: reply #{reply.payload.inspect} metadata #{reply.metadata} after #{milliseconds.call(started)}"
   else
     client.publish(message, options[:set])

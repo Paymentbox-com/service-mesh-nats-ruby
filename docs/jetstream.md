@@ -24,7 +24,7 @@ These rules follow:
 
 - `stream` in an `Endpoint`'s settings makes `Runtime.new` raise
   `BadConfig`.
-- `stream` in a request's settings makes `request` raise `BadConfig`.
+- `stream` in a request's settings makes `request` raise `InvalidRequest`.
 - `start` checks that no stream covers an endpoint subject, as described
   under [The Boot Check](#the-boot-check).
 
@@ -57,8 +57,8 @@ The stream's retention decides how long it keeps a message:
 
 ## Options
 
-All values are strings. Durations are seconds, whole or fractional, such as
-`"30"` or `"0.5"`.
+All values are strings, and durations are whole numbers of milliseconds,
+such as `"120000"`.
 
 Each setting is read from the first of these that has it:
 
@@ -76,18 +76,18 @@ rest, and they are ignored everywhere else.
 | Key | Read by | Default | Meaning | Sent over the connection |
 |---|---|---|---|---|
 | `stream` | `publish`, subscriber | none | The stream name. On `publish` it sends a JetStream publish and waits for the ack. On a subscriber it consumes from a consumer on the stream instead of a queue subscription. | Yes, to the server. On `publish` it goes in the `Nats-Expected-Stream` header. On a subscriber it names the stream in the runtime's consumer requests. |
-| `request_timeout` | `publish` | the client's `request_timeout` | Bounds the wait for the ack. | No. It bounds how long the client waits for the server's ack. A JetStream publish carries no `Mesh-Timeout`. |
+| `request_timeout` | `publish` | the client's `request_timeout` | How long `publish` waits for the ack. | No. It sets how long the client waits for the server's ack. A JetStream publish carries no `Mesh-Timeout`. |
 | `create_consumer` | subscriber | `"true"` | `"false"` leaves a named group's consumer to be created and updated outside the runtime. | No. It decides whether the runtime sends consumer settings at all. |
 | `ack_policy` | subscriber | `"double"` | `"double"`, `"explicit"`, or `"none"`, described under [Ack Policies](#ack-policies). | Yes, to the server, in the consumer's settings: explicit for `double` and `explicit`, none for `none`. |
-| `ack_wait` | subscriber | the server's 30 seconds | Seconds allowed before an unacked message is sent again. Ignored when `backoff` is set. | Yes, to the server, in the consumer's settings. |
+| `ack_wait` | subscriber | the server's | Time allowed before an unacked message is sent again. Ignored when `backoff` is set. | Yes, to the server, in the consumer's settings. |
 | `max_deliver` | subscriber | the runtime config's `max_deliver`, which defaults to `5` | The most times one message is delivered. | Yes, to the server, in the consumer's settings. |
-| `backoff` | subscriber | none | Comma-separated seconds, one for each delivery in turn, allowed before an unacked message is sent again. Deliveries past the last entry use the last entry. The server sets `ack_wait` to the first entry. `max_deliver` must exceed the number of entries. | Yes, to the server, in the consumer's settings. |
-| `nak_delay` | subscriber | none | Seconds before a failed message is sent again. Unset sends it again right away. | Yes, to the server, with each nak. |
-| `max_ack_pending` | subscriber | the server's 1000 | The most unacked messages the consumer allows at once. | Yes, to the server, in the consumer's settings. |
+| `backoff` | subscriber | none | Comma-separated delays, one for each delivery in turn, that set the time allowed before an unacked message is sent again. Deliveries past the last delay use the last delay. The server sets `ack_wait` to the first delay. `max_deliver` must exceed the number of delays. | Yes, to the server, in the consumer's settings. |
+| `nak_delay` | subscriber | none | Delay before a failed message is sent again. Unset sends it again right away. | Yes, to the server, with each nak. |
+| `max_ack_pending` | subscriber | the server's | The most unacked messages the consumer allows at once. | Yes, to the server, in the consumer's settings. |
 | `deliver_policy` | subscriber | `"all"` | `"all"` or `"new"`, where a newly created consumer starts in the stream. | Yes, to the server, in the consumer's settings. |
-| `consumer_inactive_threshold` | subscriber | 7 days for a named group, 5 minutes for an ordered consumer, and the server's 5 seconds for other `none` consumers | Seconds the consumer outlives its last puller. | Yes, to the server, in the consumer's settings. |
-| `pull_expiry` | subscriber | the runtime config's `pull_expiry`, or `30` | Seconds the server keeps a pull open while it has nothing to send. At least 1. | Yes, to the server, in each pull request. |
-| `pull_heartbeat` | subscriber | the runtime config's `pull_heartbeat`, or half of `pull_expiry` up to 30 | Seconds between the server's heartbeats on an open pull that has nothing to send. Two missed heartbeats make the subscriber pull again. From 0.5 to 30, and no more than half of `pull_expiry`. An ordered consumer defaults to 5, or to half of `pull_expiry` when that is under 10. | Yes, to the server, in each pull request. |
+| `consumer_inactive_threshold` | subscriber | `604800000` (7 days) for a named group, `300000` (5 minutes) for an ordered consumer, and the server's for other `none` consumers | How long the consumer outlives its last puller. | Yes, to the server, in the consumer's settings. |
+| `pull_expiry` | subscriber | the runtime config's `pull_expiry`, or `30000` | How long the server keeps a pull open while it has nothing to send. At least `1000`. | Yes, to the server, in each pull request. |
+| `pull_heartbeat` | subscriber | the runtime config's `pull_heartbeat`, or half of `pull_expiry` and no more than `30000`. For an ordered consumer, `5000`, or half of `pull_expiry` when `pull_expiry` is under `10000`. | How often the server signals an open pull that has nothing to send. Two missed heartbeats make the subscriber pull again. From `500` to `30000`, and no more than half of `pull_expiry`. | Yes, to the server, in each pull request. |
 
 The consumer's settings are sent only when the runtime creates or updates the
 consumer, so with `create_consumer = "false"` none of them are sent. No
@@ -99,8 +99,9 @@ subscriber whose `consumer_group` is `none`. A `pull_expiry` or
 `pull_heartbeat` outside its limits parses, and makes `start` raise
 `BadConfig`.
 
-`max_deliver` defaults to 5 and a named group's inactive threshold to 7 days.
-The other consumer settings default to the server's. The server's
+A consumer setting whose default is the server's is not sent when it is
+unset, so the server applies its own default. `max_deliver` and the inactive
+threshold of a named group have defaults of their own. The server's
 `max_deliver` is unlimited, which would send a message that never decodes
 again forever.
 
@@ -257,8 +258,8 @@ Two log lines show this:
 
 A handler that runs past its ack deadline gets its message delivered again
 while it is still running. The message metadata carries the deadline as
-`Mesh-Deadline`, in RFC 3339 with nanoseconds, in UTC. A handler that checks
-it can stop in time.
+`Mesh-Deadline`, in UTC RFC 3339 with nine fractional digits. A handler that
+checks it can stop in time.
 
 The deadline is the time the message reached the subscriber plus the
 consumer's `ack_wait`, or plus the `backoff` entry for this delivery when the
@@ -285,7 +286,7 @@ the metadata of each delivery:
 | `Mesh-Nats-Stream-Sequence` | The message's sequence in the stream. |
 | `Mesh-Nats-Consumer-Sequence` | The delivery's sequence in the consumer. |
 | `Mesh-Nats-Num-Pending` | How many messages are still waiting in the consumer. |
-| `Mesh-Nats-Timestamp` | When the stream stored the message, in RFC 3339 with nanoseconds, in UTC. |
+| `Mesh-Nats-Timestamp` | When the stream stored the message, in UTC RFC 3339 with nine fractional digits. |
 
 The `Mesh-Nats-` keys are also constants, such as
 `ServiceMeshNats::STREAM_METADATA_KEY`. The prefix keeps them out of the
@@ -299,7 +300,7 @@ running process knows each subscriber's resolved consumer group.
 
 - A named group's consumer is created, or updated when it exists, with the
   subscriber's settings and the group's name.
-- A consumer filters on the target's subject.
+- Every consumer it creates, ordered or not, filters on the target's subject.
 - A `none` subscriber's consumer gets a new name at each `start`.
 - The runtime reads each consumer's settings back from the server, so
   `Mesh-Deadline` uses the server's values.

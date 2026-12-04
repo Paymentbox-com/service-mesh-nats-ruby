@@ -155,7 +155,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
         attempts << message.metadata[ServiceMesh::DELIVERY_ATTEMPT_KEY]
         raise "boom"
       end
-      start_runtime(subscribers: [subscriber(target, handler, metadata: {"ack_policy" => "none", "ack_wait" => "1"})])
+      start_runtime(subscribers: [subscriber(target, handler, metadata: {"ack_policy" => "none", "ack_wait" => "1000"})])
 
       publish(target, "x")
 
@@ -186,7 +186,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
         arrivals << Process.clock_gettime(Process::CLOCK_MONOTONIC)
         raise "boom"
       end
-      start_runtime(subscribers: [subscriber(target, handler, metadata: {"nak_delay" => "1", "max_deliver" => "2"})])
+      start_runtime(subscribers: [subscriber(target, handler, metadata: {"nak_delay" => "1000", "max_deliver" => "2"})])
 
       publish(target, "x")
       first, second = drain(arrivals, 3)
@@ -225,7 +225,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
     it "gives the handler each delivery metadata key" do
       target = stream_target("METADATA")
       seen = Queue.new
-      start_runtime(subscribers: [subscriber(target, ->(message) { seen << message.metadata }, metadata: {"ack_wait" => "2"})])
+      start_runtime(subscribers: [subscriber(target, ->(message) { seen << message.metadata }, metadata: {"ack_wait" => "2000"})])
 
       before = Time.now
       publish(target, "x")
@@ -248,7 +248,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
         deadlines << [Time.now, Time.iso8601(message.metadata[ServiceMesh::DEADLINE_KEY])]
         raise "boom" if message.metadata[ServiceMesh::DELIVERY_ATTEMPT_KEY] == "1"
       end
-      start_runtime(subscribers: [subscriber(target, handler, metadata: {"backoff" => "1,3", "max_deliver" => "3"})])
+      start_runtime(subscribers: [subscriber(target, handler, metadata: {"backoff" => "1000,3000", "max_deliver" => "3"})])
 
       publish(target, "x")
       first, second = drain(deadlines, 2)
@@ -274,7 +274,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
     it "logs a warning when a handler starts after its ack deadline" do
       target = stream_target("LATE")
       handler = ->(message) { sleep 1.5 if message.payload == "first" }
-      start_runtime(subscribers: [subscriber(target, handler, metadata: {"ack_wait" => "1"})],
+      start_runtime(subscribers: [subscriber(target, handler, metadata: {"ack_wait" => "1000"})],
         runtime_config: config.merge("concurrency" => "1"))
 
       publish(target, "first")
@@ -313,7 +313,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
     it "sends pull_expiry and pull_heartbeat with each pull" do
       target = stream_target("PULLKEYS")
       requests = pull_requests("PULLKEYS")
-      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: {"pull_expiry" => "2", "pull_heartbeat" => "0.5"})])
+      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: {"pull_expiry" => "2000", "pull_heartbeat" => "500"})])
 
       request = requests.pop(timeout: 3)
 
@@ -331,7 +331,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
     it "caps the default heartbeat at 30 seconds" do
       target = stream_target("CAPPED")
       requests = pull_requests("CAPPED")
-      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: {"pull_expiry" => "120"})])
+      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: {"pull_expiry" => "120000"})])
 
       expect(requests.pop(timeout: 3)["idle_heartbeat"]).to eq(30_000_000_000)
     end
@@ -348,7 +348,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
       target = stream_target("ORDEREDSHORT")
       requests = pull_requests("ORDEREDSHORT")
       start_runtime(subscribers: [subscriber(target, ->(_) {}, consumer_group: "none",
-        metadata: {"ack_policy" => "none", "pull_expiry" => "4"})])
+        metadata: {"ack_policy" => "none", "pull_expiry" => "4000"})])
 
       expect(requests.pop(timeout: 3)["idle_heartbeat"]).to eq(2_000_000_000)
     end
@@ -378,7 +378,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
   end
 
   describe "pull statuses" do
-    let(:fast_heartbeat) { {"pull_expiry" => "2", "pull_heartbeat" => "0.5"} }
+    let(:fast_heartbeat) { {"pull_expiry" => "2000", "pull_heartbeat" => "500"} }
 
     # Each pull to +stream+'s consumers from now on, with the inbox it was
     # sent with.
@@ -421,7 +421,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
     it "pulls again at once, without a log line, after a pull expires owing every message" do
       target = stream_target("EXPIRED")
       requests = pulls("EXPIRED")
-      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: {"pull_expiry" => "20", "pull_heartbeat" => "5"})],
+      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: {"pull_expiry" => "20000", "pull_heartbeat" => "5000"})],
         runtime_config: config.merge("concurrency" => "4"))
       _request, inbox = requests.pop(timeout: 3)
 
@@ -435,7 +435,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
     it "logs a leadership change and pulls again at once" do
       target = stream_target("LEADER")
       requests = pulls("LEADER")
-      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: {"pull_expiry" => "20", "pull_heartbeat" => "5"})],
+      start_runtime(subscribers: [subscriber(target, ->(_) {}, metadata: {"pull_expiry" => "20000", "pull_heartbeat" => "5000"})],
         runtime_config: config.merge("concurrency" => "4"))
       _request, inbox = requests.pop(timeout: 3)
 
@@ -454,7 +454,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
       # after 1 second, inside the wait below, so a loop that kept pulling
       # would pull again when its 408 arrives.
       runtime = start_runtime(subscribers: [subscriber(target, ->(_) {},
-        metadata: {"pull_expiry" => "1", "pull_heartbeat" => "0.5"})])
+        metadata: {"pull_expiry" => "1000", "pull_heartbeat" => "500"})])
       _request, inbox = requests.pop(timeout: 3)
 
       send_status(inbox, "400", "Bad Request")
@@ -477,7 +477,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
   end
 
   describe "missing consumers" do
-    let(:fast_heartbeat) { {"pull_expiry" => "2", "pull_heartbeat" => "0.5"} }
+    let(:fast_heartbeat) { {"pull_expiry" => "2000", "pull_heartbeat" => "500"} }
     let(:seen) { Queue.new }
     let(:missing_line) { "service_mesh_nats: consumer missing subject=consume.missing stream=MISSING consumer=audit" }
 
@@ -501,14 +501,14 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
     it "pulls again after missed heartbeats" do
       target = stream_target("HEARTBEATS")
       start_runtime(subscribers: [subscriber(target, ->(message) { seen << message.payload },
-        metadata: {"pull_expiry" => "5", "pull_heartbeat" => "0.5"})])
+        metadata: {"pull_expiry" => "5000", "pull_heartbeat" => "500"})])
 
       freeze_nats_server(1.5)
       publish(target, "after")
 
       expect(seen.pop(timeout: 5)).to eq("after")
       expect(log.string).to include("service_mesh_nats: consume error subject=consume.heartbeats stream=HEARTBEATS " \
-        "error=no message or heartbeat for 1.0 seconds")
+        "error=no message or heartbeat for 1000ms")
     end
 
     it "logs a consumer deleted while connected, and pulls nothing after" do
@@ -576,7 +576,7 @@ RSpec.describe ServiceMeshNats::Runtime, "JetStream consuming", :nats do
 
   describe "ordered consumers" do
     # The short heartbeat makes a pull dropped during a delete show quickly.
-    let(:ordered) { {"ack_policy" => "none", "pull_expiry" => "5", "pull_heartbeat" => "0.5"} }
+    let(:ordered) { {"ack_policy" => "none", "pull_expiry" => "5000", "pull_heartbeat" => "500"} }
 
     def ordered_subscriber(target, seen)
       subscriber(target, ->(message) { seen << message.payload }, consumer_group: "none", metadata: ordered)
