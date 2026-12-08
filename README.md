@@ -1,5 +1,8 @@
 # service-mesh-nats-ruby
 
+> This repository has moved to [service-mesh-nats/ruby](https://github.com/Paymentbox-com/service-mesh-nats/tree/main/ruby) and is archived. The gem `service_mesh_nats` keeps
+> its name, and its releases are tagged `ruby/vX.Y.Z`.
+
 This library implements the Service Mesh API Specification v0.5.0.
 
 This library implements the Service Mesh NATS API Specification v0.3.0.
